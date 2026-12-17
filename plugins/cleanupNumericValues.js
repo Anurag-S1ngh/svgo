@@ -26,6 +26,72 @@ const absoluteLengths = {
 };
 
 /**
+ * @param {string} viewBox
+ * @param {number} floatPrecision
+ * @returns {string}
+ */
+const roundViewBox = (viewBox, floatPrecision) => {
+  const numbers = viewBox.trim().split(/(?:\s,?|,)\s*/g);
+  return numbers
+    .map((value) => {
+      const num = Number(value);
+      return Number.isNaN(num) ? value : Number(num.toFixed(floatPrecision));
+    })
+    .join(' ');
+};
+
+/**
+ * @param {RegExpExecArray} match
+ * @param {string} units
+ * @param {number} floatPrecision
+ * @returns {number | null} pixel value when it is shorter than the original
+ */
+const convertLengthToPx = (match, units, floatPrecision) => {
+  if (units === '' || !(units in absoluteLengths)) {
+    return null;
+  }
+  const pxNum = Number(
+    (
+      absoluteLengths[/** @type {keyof typeof absoluteLengths} */ (units)] *
+      Number(match[1])
+    ).toFixed(floatPrecision),
+  );
+  return pxNum.toString().length < match[0].length ? pxNum : null;
+};
+
+/**
+ * @param {RegExpExecArray} match
+ * @param {Required<CleanupNumericValuesParams>} options
+ * @returns {string}
+ */
+const formatNumericValue = (match, options) => {
+  const { floatPrecision, leadingZero, defaultPx, convertToPx } = options;
+  // round it to the fixed precision
+  let num = Number(Number(match[1]).toFixed(floatPrecision));
+  /** @type {string} */
+  let units = match[3] || '';
+
+  // convert absolute values to pixels
+  if (convertToPx) {
+    const pxNum = convertLengthToPx(match, units, floatPrecision);
+    if (pxNum !== null) {
+      num = pxNum;
+      units = 'px';
+    }
+  }
+
+  // and remove leading zero
+  const str = leadingZero ? removeLeadingZero(num) : num.toString();
+
+  // remove default 'px' units
+  if (defaultPx && units === 'px') {
+    units = '';
+  }
+
+  return str + units;
+};
+
+/**
  * Round numeric values to the fixed precision, remove default 'px' units.
  *
  * @author Kir Belevich
@@ -45,17 +111,10 @@ export const fn = (_root, params) => {
     element: {
       enter: (node) => {
         if (node.attributes.viewBox != null) {
-          const numbers = node.attributes.viewBox
-            .trim()
-            .split(/(?:\s,?|,)\s*/g);
-          node.attributes.viewBox = numbers
-            .map((value) => {
-              const num = Number(value);
-              return Number.isNaN(num)
-                ? value
-                : Number(num.toFixed(floatPrecision));
-            })
-            .join(' ');
+          node.attributes.viewBox = roundViewBox(
+            node.attributes.viewBox,
+            floatPrecision,
+          );
         }
 
         for (const [name, value] of Object.entries(node.attributes)) {
@@ -68,40 +127,12 @@ export const fn = (_root, params) => {
 
           // if attribute value matches regNumericValues
           if (match) {
-            // round it to the fixed precision
-            let num = Number(Number(match[1]).toFixed(floatPrecision));
-            /** @type {any} */
-            const matchedUnit = match[3] || '';
-            /** @type {'' | keyof typeof absoluteLengths} */
-            let units = matchedUnit;
-
-            // convert absolute values to pixels
-            if (convertToPx && units !== '' && units in absoluteLengths) {
-              const pxNum = Number(
-                (absoluteLengths[units] * Number(match[1])).toFixed(
-                  floatPrecision,
-                ),
-              );
-              if (pxNum.toString().length < match[0].length) {
-                num = pxNum;
-                units = 'px';
-              }
-            }
-
-            // and remove leading zero
-            let str;
-            if (leadingZero) {
-              str = removeLeadingZero(num);
-            } else {
-              str = num.toString();
-            }
-
-            // remove default 'px' units
-            if (defaultPx && units === 'px') {
-              units = '';
-            }
-
-            node.attributes[name] = str + units;
+            node.attributes[name] = formatNumericValue(match, {
+              floatPrecision,
+              leadingZero,
+              defaultPx,
+              convertToPx,
+            });
           }
         }
       },
