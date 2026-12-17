@@ -51,6 +51,76 @@ export const path2js = (path) => {
 };
 
 /**
+ * Relative command -> absolute command and indexes of the arguments that are
+ * x and y coordinates offset from the current point.
+ *
+ * @type {Map<string, {absolute: import('../lib/types.js').PathDataCommand, xIndexes: number[], yIndexes: number[]}>}
+ */
+const relativeRules = new Map([
+  ['m', { absolute: 'M', xIndexes: [0], yIndexes: [1] }],
+  ['h', { absolute: 'H', xIndexes: [0], yIndexes: [] }],
+  ['v', { absolute: 'V', xIndexes: [], yIndexes: [0] }],
+  ['l', { absolute: 'L', xIndexes: [0], yIndexes: [1] }],
+  ['c', { absolute: 'C', xIndexes: [0, 2, 4], yIndexes: [1, 3, 5] }],
+  ['s', { absolute: 'S', xIndexes: [0, 2], yIndexes: [1, 3] }],
+  ['q', { absolute: 'Q', xIndexes: [0, 2], yIndexes: [1, 3] }],
+  ['t', { absolute: 'T', xIndexes: [0], yIndexes: [1] }],
+  ['a', { absolute: 'A', xIndexes: [5], yIndexes: [6] }],
+]);
+
+/**
+ * Absolute command -> indexes of the arguments holding the new current point
+ * (-1 when that axis is unchanged).
+ *
+ * @type {Map<string, [number, number]>}
+ */
+const endPointIndexes = new Map([
+  ['M', [0, 1]],
+  ['H', [0, -1]],
+  ['V', [-1, 0]],
+  ['L', [0, 1]],
+  ['C', [4, 5]],
+  ['S', [2, 3]],
+  ['Q', [2, 3]],
+  ['T', [0, 1]],
+  ['A', [5, 6]],
+]);
+
+/**
+ * @param {number[]} args
+ * @param {number[]} indexes
+ * @param {number} offset
+ */
+const applyCursorOffset = (args, indexes, offset) => {
+  for (const index of indexes) {
+    args[index] += offset;
+  }
+};
+
+/**
+ * @param {string} command absolute command
+ * @param {number[]} args
+ * @param {number[]} cursor
+ * @param {number[]} start
+ */
+const updateCursor = (command, args, cursor, start) => {
+  const indexes = endPointIndexes.get(command);
+  if (!indexes) {
+    return;
+  }
+  if (indexes[0] !== -1) {
+    cursor[0] = args[indexes[0]];
+  }
+  if (indexes[1] !== -1) {
+    cursor[1] = args[indexes[1]];
+  }
+  if (command === 'M') {
+    start[0] = cursor[0];
+    start[1] = cursor[1];
+  }
+};
+
+/**
  * Convert relative Path data to absolute.
  *
  * @param {ReadonlyArray<import('../lib/types.js').PathDataItem>} data
@@ -62,119 +132,24 @@ const convertRelativeToAbsolute = (data) => {
   const start = [0, 0];
   const cursor = [0, 0];
 
-  for (let { command, args } of data) {
-    args = args.slice();
+  for (const item of data) {
+    const args = item.args.slice();
+    let command = item.command;
 
-    // moveto (x y)
-    if (command === 'm') {
-      args[0] += cursor[0];
-      args[1] += cursor[1];
-      command = 'M';
-    }
-    if (command === 'M') {
-      cursor[0] = args[0];
-      cursor[1] = args[1];
-      start[0] = cursor[0];
-      start[1] = cursor[1];
+    const rule = relativeRules.get(command);
+    if (rule) {
+      applyCursorOffset(args, rule.xIndexes, cursor[0]);
+      applyCursorOffset(args, rule.yIndexes, cursor[1]);
+      command = rule.absolute;
     }
 
-    // horizontal lineto (x)
-    if (command === 'h') {
-      args[0] += cursor[0];
-      command = 'H';
-    }
-    if (command === 'H') {
-      cursor[0] = args[0];
-    }
-
-    // vertical lineto (y)
-    if (command === 'v') {
-      args[0] += cursor[1];
-      command = 'V';
-    }
-    if (command === 'V') {
-      cursor[1] = args[0];
-    }
-
-    // lineto (x y)
-    if (command === 'l') {
-      args[0] += cursor[0];
-      args[1] += cursor[1];
-      command = 'L';
-    }
-    if (command === 'L') {
-      cursor[0] = args[0];
-      cursor[1] = args[1];
-    }
-
-    // curveto (x1 y1 x2 y2 x y)
-    if (command === 'c') {
-      args[0] += cursor[0];
-      args[1] += cursor[1];
-      args[2] += cursor[0];
-      args[3] += cursor[1];
-      args[4] += cursor[0];
-      args[5] += cursor[1];
-      command = 'C';
-    }
-    if (command === 'C') {
-      cursor[0] = args[4];
-      cursor[1] = args[5];
-    }
-
-    // smooth curveto (x2 y2 x y)
-    if (command === 's') {
-      args[0] += cursor[0];
-      args[1] += cursor[1];
-      args[2] += cursor[0];
-      args[3] += cursor[1];
-      command = 'S';
-    }
-    if (command === 'S') {
-      cursor[0] = args[2];
-      cursor[1] = args[3];
-    }
-
-    // quadratic Bézier curveto (x1 y1 x y)
-    if (command === 'q') {
-      args[0] += cursor[0];
-      args[1] += cursor[1];
-      args[2] += cursor[0];
-      args[3] += cursor[1];
-      command = 'Q';
-    }
-    if (command === 'Q') {
-      cursor[0] = args[2];
-      cursor[1] = args[3];
-    }
-
-    // smooth quadratic Bézier curveto (x y)
-    if (command === 't') {
-      args[0] += cursor[0];
-      args[1] += cursor[1];
-      command = 'T';
-    }
-    if (command === 'T') {
-      cursor[0] = args[0];
-      cursor[1] = args[1];
-    }
-
-    // elliptical arc (rx ry x-axis-rotation large-arc-flag sweep-flag x y)
-    if (command === 'a') {
-      args[5] += cursor[0];
-      args[6] += cursor[1];
-      command = 'A';
-    }
-    if (command === 'A') {
-      cursor[0] = args[5];
-      cursor[1] = args[6];
-    }
-
-    // closepath
     if (command === 'z' || command === 'Z') {
+      // closepath
       cursor[0] = start[0];
       cursor[1] = start[1];
       command = 'z';
+    } else {
+      updateCursor(command, args, cursor, start);
     }
 
     newData.push({ command, args });
