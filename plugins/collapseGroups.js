@@ -27,6 +27,89 @@ const hasAnimatedAttr = (node, name) => {
 };
 
 /**
+ * @param {import('../lib/types.js').XastElement} node
+ * @param {import('../lib/types.js').XastElement} firstChild
+ * @returns {boolean}
+ */
+const hasNoClipMaskConflict = (node, firstChild) => {
+  if (node.attributes['clip-path'] == null && node.attributes.mask == null) {
+    return true;
+  }
+  return (
+    firstChild.name === 'g' &&
+    node.attributes.transform == null &&
+    firstChild.attributes.transform == null
+  );
+};
+
+/**
+ * @param {import('../lib/types.js').XastElement} node
+ * @param {import('../lib/types.js').XastElement} firstChild
+ * @param {boolean} nodeHasFilter
+ * @returns {boolean}
+ */
+const canMoveAttributes = (node, firstChild, nodeHasFilter) => {
+  if (firstChild.attributes.id != null || nodeHasFilter) {
+    return false;
+  }
+  if (node.attributes.class != null && firstChild.attributes.class != null) {
+    return false;
+  }
+  return hasNoClipMaskConflict(node, firstChild);
+};
+
+/**
+ * Merge one group attribute into the child attributes.
+ *
+ * @param {Record<string, string>} attrs
+ * @param {string} name
+ * @param {string} value
+ * @returns {boolean} false when the merge conflicts
+ */
+const mergeAttribute = (attrs, name, value) => {
+  if (attrs[name] == null) {
+    attrs[name] = value;
+  } else if (name === 'transform') {
+    attrs[name] = value + ' ' + attrs[name];
+  } else if (attrs[name] === 'inherit') {
+    attrs[name] = value;
+  } else if (!inheritableAttrs.has(name) && attrs[name] !== value) {
+    return false;
+  }
+  return true;
+};
+
+/**
+ * @param {import('../lib/types.js').XastElement} node
+ * @param {import('../lib/types.js').XastElement} firstChild
+ * @returns {Record<string, string> | null} null when merging is impossible
+ */
+const mergeAttributes = (node, firstChild) => {
+  const newChildElemAttrs = { ...firstChild.attributes };
+
+  for (const [name, value] of Object.entries(node.attributes)) {
+    // avoid copying to not conflict with animated attribute
+    if (hasAnimatedAttr(firstChild, name)) {
+      return null;
+    }
+    if (!mergeAttribute(newChildElemAttrs, name, value)) {
+      return null;
+    }
+  }
+  return newChildElemAttrs;
+};
+
+/**
+ * @param {import('../lib/types.js').XastElement} node
+ * @returns {boolean}
+ */
+const hasAnimationChild = (node) =>
+  node.children.some(
+    (child) =>
+      child.type === 'element' && elemsGroups.animation.has(child.name),
+  );
+
+/**
  * Collapse useless groups.
  *
  * @example
@@ -72,39 +155,13 @@ export const fn = (root) => {
           const nodeHasFilter = !!(
             node.attributes.filter || computeStyle(stylesheet, node).filter
           );
-          // TODO untangle this mess
           if (
             firstChild.type === 'element' &&
-            firstChild.attributes.id == null &&
-            !nodeHasFilter &&
-            (node.attributes.class == null ||
-              firstChild.attributes.class == null) &&
-            ((node.attributes['clip-path'] == null &&
-              node.attributes.mask == null) ||
-              (firstChild.name === 'g' &&
-                node.attributes.transform == null &&
-                firstChild.attributes.transform == null))
+            canMoveAttributes(node, firstChild, nodeHasFilter)
           ) {
-            const newChildElemAttrs = { ...firstChild.attributes };
-
-            for (const [name, value] of Object.entries(node.attributes)) {
-              // avoid copying to not conflict with animated attribute
-              if (hasAnimatedAttr(firstChild, name)) {
-                return;
-              }
-
-              if (newChildElemAttrs[name] == null) {
-                newChildElemAttrs[name] = value;
-              } else if (name === 'transform') {
-                newChildElemAttrs[name] = value + ' ' + newChildElemAttrs[name];
-              } else if (newChildElemAttrs[name] === 'inherit') {
-                newChildElemAttrs[name] = value;
-              } else if (
-                !inheritableAttrs.has(name) &&
-                newChildElemAttrs[name] !== value
-              ) {
-                return;
-              }
+            const newChildElemAttrs = mergeAttributes(node, firstChild);
+            if (newChildElemAttrs == null) {
+              return;
             }
 
             node.attributes = {};
@@ -116,13 +173,8 @@ export const fn = (root) => {
         if (Object.keys(node.attributes).length === 0) {
           // animation elements "add" attributes to group
           // group should be preserved
-          for (const child of node.children) {
-            if (
-              child.type === 'element' &&
-              elemsGroups.animation.has(child.name)
-            ) {
-              return;
-            }
+          if (hasAnimationChild(node)) {
+            return;
           }
           // replace current node with all its children
           const index = parentNode.children.indexOf(node);
