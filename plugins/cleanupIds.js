@@ -122,6 +122,111 @@ const getIdString = (arr) => {
 };
 
 /**
+ * @param {any} value
+ * @returns {any[]}
+ */
+const toArray = (value) => {
+  if (Array.isArray(value)) {
+    return value;
+  }
+  return value ? [value] : [];
+};
+
+/**
+ * @param {import('../lib/types.js').XastElement} node
+ * @returns {boolean}
+ */
+const hasOnlyDefsChildren = (node) => {
+  for (const child of node.children) {
+    if (child.type !== 'element' || child.name !== 'defs') {
+      return false;
+    }
+  }
+  return true;
+};
+
+/**
+ * @param {import('../lib/types.js').XastElement} node
+ * @returns {boolean}
+ */
+const shouldDeoptimize = (node) =>
+  (node.name === 'style' && node.children.length !== 0) || hasScripts(node);
+
+/**
+ * @param {import('../lib/types.js').XastElement} node
+ * @param {Map<string, import('../lib/types.js').XastElement>} nodeById
+ * @param {Map<string, {element: import('../lib/types.js').XastElement, name: string }[]>} referencesById
+ * @returns {void}
+ */
+const collectIdsAndReferences = (node, nodeById, referencesById) => {
+  for (const [name, value] of Object.entries(node.attributes)) {
+    if (name === 'id') {
+      // collect all ids
+      const id = value;
+      if (nodeById.has(id)) {
+        delete node.attributes.id; // remove repeated id
+      } else {
+        nodeById.set(id, node);
+      }
+      continue;
+    }
+    const ids = findReferences(name, value);
+    for (const id of ids) {
+      let refs = referencesById.get(id);
+      if (refs == null) {
+        refs = [];
+        referencesById.set(id, refs);
+      }
+      refs.push({ element: node, name });
+    }
+  }
+};
+
+/**
+ * @param {import('../lib/types.js').XastElement} element
+ * @param {string} name
+ * @param {string} id
+ * @param {string} newId
+ * @returns {void}
+ */
+const replaceReference = (element, name, id, newId) => {
+  const value = element.attributes[name];
+  if (value.includes('#')) {
+    // replace id in href and url()
+    element.attributes[name] = value
+      .replace(`#${encodeURI(id)}`, `#${newId}`)
+      .replace(`#${id}`, `#${newId}`);
+  } else {
+    // replace id in begin attribute
+    element.attributes[name] = value.replace(`${id}.`, `${newId}.`);
+  }
+};
+
+/**
+ * @param {(id: string) => boolean} isIdPreserved
+ * @param {Map<string, import('../lib/types.js').XastElement>} nodeById
+ * @param {Map<string, {element: import('../lib/types.js').XastElement, name: string }[]>} referencesById
+ * @returns {() => string}
+ */
+const createIdGenerator = (isIdPreserved, nodeById, referencesById) => {
+  /** @type {?number[]} */
+  let currentId = null;
+  return () => {
+    /** @type {?string} */
+    let currentIdString;
+    do {
+      currentId = generateId(currentId);
+      currentIdString = getIdString(currentId);
+    } while (
+      isIdPreserved(currentIdString) ||
+      (referencesById.has(currentIdString) &&
+        nodeById.get(currentIdString) == null)
+    );
+    return currentIdString;
+  };
+};
+
+/**
  * Remove unused and minify used IDs (only if there are no `<style>` or
  * `<script>` nodes).
  *
@@ -138,14 +243,8 @@ export const fn = (_root, params) => {
     preservePrefixes = [],
     force = false,
   } = params;
-  const preserveIds = new Set(
-    Array.isArray(preserve) ? preserve : preserve ? [preserve] : [],
-  );
-  const preserveIdPrefixes = Array.isArray(preservePrefixes)
-    ? preservePrefixes
-    : preservePrefixes
-      ? [preservePrefixes]
-      : [];
+  const preserveIds = new Set(toArray(preserve));
+  const preserveIdPrefixes = toArray(preservePrefixes);
   /** @type {Map<string, import('../lib/types.js').XastElement>} */
   const nodeById = new Map();
   /** @type {Map<string, {element: import('../lib/types.js').XastElement, name: string }[]>} */
@@ -157,50 +256,18 @@ export const fn = (_root, params) => {
       enter: (node) => {
         if (!force) {
           // deoptimize if style or scripts are present
-          if (
-            (node.name === 'style' && node.children.length !== 0) ||
-            hasScripts(node)
-          ) {
+          if (shouldDeoptimize(node)) {
             deoptimized = true;
             return;
           }
 
           // avoid removing IDs if the whole SVG consists only of defs
-          if (node.name === 'svg') {
-            let hasDefsOnly = true;
-            for (const child of node.children) {
-              if (child.type !== 'element' || child.name !== 'defs') {
-                hasDefsOnly = false;
-                break;
-              }
-            }
-            if (hasDefsOnly) {
-              return visitSkip;
-            }
+          if (node.name === 'svg' && hasOnlyDefsChildren(node)) {
+            return visitSkip;
           }
         }
 
-        for (const [name, value] of Object.entries(node.attributes)) {
-          if (name === 'id') {
-            // collect all ids
-            const id = value;
-            if (nodeById.has(id)) {
-              delete node.attributes.id; // remove repeated id
-            } else {
-              nodeById.set(id, node);
-            }
-          } else {
-            const ids = findReferences(name, value);
-            for (const id of ids) {
-              let refs = referencesById.get(id);
-              if (refs == null) {
-                refs = [];
-                referencesById.set(id, refs);
-              }
-              refs.push({ element: node, name });
-            }
-          }
-        }
+        collectIdsAndReferences(node, nodeById, referencesById);
       },
     },
 
@@ -215,43 +282,26 @@ export const fn = (_root, params) => {
          */
         const isIdPreserved = (id) =>
           preserveIds.has(id) || hasStringPrefix(id, preserveIdPrefixes);
-        /** @type {?number[]} */
-        let currentId = null;
+        const nextId = createIdGenerator(
+          isIdPreserved,
+          nodeById,
+          referencesById,
+        );
         for (const [id, refs] of referencesById) {
           const node = nodeById.get(id);
-          if (node != null) {
-            // replace referenced IDs with the minified ones
-            if (minify && isIdPreserved(id) === false) {
-              /** @type {?string} */
-              let currentIdString;
-              do {
-                currentId = generateId(currentId);
-                currentIdString = getIdString(currentId);
-              } while (
-                isIdPreserved(currentIdString) ||
-                (referencesById.has(currentIdString) &&
-                  nodeById.get(currentIdString) == null)
-              );
-              node.attributes.id = currentIdString;
-              for (const { element, name } of refs) {
-                const value = element.attributes[name];
-                if (value.includes('#')) {
-                  // replace id in href and url()
-                  element.attributes[name] = value
-                    .replace(`#${encodeURI(id)}`, `#${currentIdString}`)
-                    .replace(`#${id}`, `#${currentIdString}`);
-                } else {
-                  // replace id in begin attribute
-                  element.attributes[name] = value.replace(
-                    `${id}.`,
-                    `${currentIdString}.`,
-                  );
-                }
-              }
-            }
-            // keep referenced node
-            nodeById.delete(id);
+          if (node == null) {
+            continue;
           }
+          // replace referenced IDs with the minified ones
+          if (minify && isIdPreserved(id) === false) {
+            const currentIdString = nextId();
+            node.attributes.id = currentIdString;
+            for (const { element, name } of refs) {
+              replaceReference(element, name, id, currentIdString);
+            }
+          }
+          // keep referenced node
+          nodeById.delete(id);
         }
         // remove non-referenced IDs attributes from elements
         if (remove) {
