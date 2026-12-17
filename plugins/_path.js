@@ -734,7 +734,7 @@ const a2c = (
     cx = recursive[2];
     cy = recursive[3];
   } else {
-    ({ x1, y1, x2, y2, rx, ry, cx, cy, f1, f2 } = computeArcCenter(
+    ({ x1, y1, x2, y2, rx, ry, cx, cy, f1, f2 } = computeArcCenter({
       x1,
       y1,
       rx,
@@ -744,7 +744,7 @@ const a2c = (
       sweep_flag,
       x2,
       y2,
-    ));
+    }));
   }
   let df = f2 - f1;
   if (Math.abs(df) > _120) {
@@ -823,28 +823,12 @@ function rotateCurves(res, rad) {
 /**
  * Computes the arc center and start/end angles (non-recursive step of a2c).
  *
- * @param {number} x1
- * @param {number} y1
- * @param {number} rx
- * @param {number} ry
- * @param {number} rad
- * @param {number} large_arc_flag
- * @param {number} sweep_flag
- * @param {number} x2
- * @param {number} y2
+ * @param {{x1: number, y1: number, rx: number, ry: number, rad: number, large_arc_flag: number, sweep_flag: number, x2: number, y2: number}} arc
  * @returns {{x1: number, y1: number, x2: number, y2: number, rx: number, ry: number, cx: number, cy: number, f1: number, f2: number}}
  */
-function computeArcCenter(
-  x1,
-  y1,
-  rx,
-  ry,
-  rad,
-  large_arc_flag,
-  sweep_flag,
-  x2,
-  y2,
-) {
+function computeArcCenter(arc) {
+  const { rad, large_arc_flag, sweep_flag } = arc;
+  let { x1, y1, x2, y2, rx, ry } = arc;
   x1 = rotateX(x1, y1, -rad);
   y1 = rotateY(x1, y1, -rad);
   x2 = rotateX(x2, y2, -rad);
