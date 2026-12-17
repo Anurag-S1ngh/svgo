@@ -10,6 +10,10 @@ const run = (input) =>
     plugins: ['moveElemsAttrsToGroup'],
   }).data;
 
+/**
+ * @param {string} inner
+ * @returns {string}
+ */
 const wrap = (inner) =>
   `<svg xmlns="http://www.w3.org/2000/svg">${inner}</svg>`;
 
