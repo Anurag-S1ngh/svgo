@@ -112,15 +112,23 @@ export const fn = (root, params) => {
     const nodes = querySelectorAll(root, selector);
     for (const node of nodes) {
       if (node.type === 'element') {
-        if (Array.isArray(attributes)) {
-          for (const name of attributes) {
-            delete node.attributes[name];
-          }
-        } else {
-          delete node.attributes[attributes];
-        }
+        removeAttributes(node, attributes);
       }
     }
   }
   return {};
 };
+
+/**
+ * @param {any} node
+ * @param {any} attributes
+ */
+function removeAttributes(node, attributes) {
+  if (!Array.isArray(attributes)) {
+    delete node.attributes[attributes];
+    return;
+  }
+  for (const name of attributes) {
+    delete node.attributes[name];
+  }
+}
