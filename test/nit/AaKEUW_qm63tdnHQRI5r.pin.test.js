@@ -196,23 +196,24 @@ describe('removeAttributesBySelector pin', () => {
       type: 'root',
       children: [],
     };
-    const warned = withWarnSpy(() => fn(/** @type {any} */ (root), {}, {}, {}));
+    const info = /** @type {any} */ ({});
+    const warned = withWarnSpy(() =>
+      fn(/** @type {any} */ (root), /** @type {any} */ ({}), info),
+    );
     expect(warned.result).toBeNull();
     expect(warned.calls).toEqual([WARNING]);
     expect(
       fn(
         /** @type {any} */ (root),
-        { selector: 'rect', attributes: 'id' },
-        /** @type {any} */ ({}),
-        /** @type {any} */ ({}),
+        /** @type {any} */ ({ selector: 'rect', attributes: 'id' }),
+        info,
       ),
     ).toEqual({});
     expect(
       fn(
         /** @type {any} */ (root),
-        { selectors: [] },
-        /** @type {any} */ ({}),
-        /** @type {any} */ ({}),
+        /** @type {any} */ ({ selectors: [] }),
+        info,
       ),
     ).toEqual({});
   });
