@@ -63,25 +63,34 @@ export const fn = (root, params) => {
   return {
     element: {
       enter: (node, parentNode) => {
-        if (node.name === 'svg' && parentNode.type === 'root') {
-          for (const attribute of attributes) {
-            if (typeof attribute === 'string') {
-              if (node.attributes[attribute] == null) {
-                // @ts-expect-error disallow explicit nullable attribute value
-                node.attributes[attribute] = undefined;
-              }
-            }
-            if (typeof attribute === 'object') {
-              for (const key of Object.keys(attribute)) {
-                if (node.attributes[key] == null) {
-                  // @ts-expect-error disallow explicit nullable attribute value
-                  node.attributes[key] = attribute[key];
-                }
-              }
-            }
-          }
+        if (node.name !== 'svg' || parentNode.type !== 'root') {
+          return;
+        }
+        for (const attribute of attributes) {
+          applyAttribute(node, attribute);
         }
       },
     },
   };
 };
+
+/**
+ * @param {import('../lib/types.js').XastElement} node
+ * @param {string | Record<string, null | string> | undefined} attribute
+ */
+function applyAttribute(node, attribute) {
+  if (typeof attribute === 'string') {
+    if (node.attributes[attribute] == null) {
+      // @ts-expect-error disallow explicit nullable attribute value
+      node.attributes[attribute] = undefined;
+    }
+  }
+  if (typeof attribute === 'object') {
+    for (const key of Object.keys(attribute)) {
+      if (node.attributes[key] == null) {
+        // @ts-expect-error disallow explicit nullable attribute value
+        node.attributes[key] = attribute[key];
+      }
+    }
+  }
+}
