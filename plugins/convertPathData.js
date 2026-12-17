@@ -55,6 +55,42 @@ let arcThreshold;
 let arcTolerance;
 
 /**
+ * Set the module-level precision state for the current path.
+ *
+ * @param {number | false} floatPrecision
+ * @param {MakeArcs | undefined} makeArcs
+ */
+const initPrecisionState = (floatPrecision, makeArcs) => {
+  precision = floatPrecision;
+  error =
+    precision !== false ? +Math.pow(0.1, precision).toFixed(precision) : 1e-2;
+  roundData =
+    precision && precision > 0 && precision < 20 ? strongRound : round;
+  if (makeArcs) {
+    arcThreshold = makeArcs.threshold;
+    arcTolerance = makeArcs.tolerance;
+  }
+};
+
+/**
+ * @param {any} computedStyle
+ * @returns {boolean}
+ */
+const hasMaybeStroke = (computedStyle) =>
+  computedStyle.stroke &&
+  (computedStyle.stroke.type === 'dynamic' ||
+    computedStyle.stroke.value !== 'none');
+
+/**
+ * @param {any} computedStyle
+ * @returns {boolean}
+ */
+const hasMaybeLinecap = (computedStyle) =>
+  computedStyle['stroke-linecap'] &&
+  (computedStyle['stroke-linecap'].type === 'dynamic' ||
+    computedStyle['stroke-linecap'].value !== 'butt');
+
+/**
  * Convert absolute Path to relative,
  * collapse repeated instructions,
  * detect and convert Lineto shorthands,
@@ -133,147 +169,56 @@ export const fn = (root, params) => {
   return {
     element: {
       enter: (node) => {
-        if (!pathElems.has(node.name) || node.attributes.d == null) {
-          return;
-        }
-        const computedStyle = computeStyle(stylesheet, node);
-        initPrecisionState(floatPrecision, makeArcs);
-        const hasMarkerMid = computedStyle['marker-mid'] != null;
-        const { isSafeToUseZ, isSafeToRemove } =
-          createSafetyChecks(computedStyle);
+        if (pathElems.has(node.name) && node.attributes.d != null) {
+          const computedStyle = computeStyle(stylesheet, node);
+          initPrecisionState(floatPrecision, makeArcs);
+          const hasMarkerMid = computedStyle['marker-mid'] != null;
+          const { isSafeToUseZ, isSafeToRemove } =
+            createSafetyChecks(computedStyle);
 
-        const data = path2js(node);
+          let data = path2js(node);
 
-        // TODO: get rid of functions returns
-        if (data.length) {
-          optimizePathNode(node, data, newParams, utilizeAbsolute, {
-            isSafeToUseZ,
-            isSafeToRemove,
-            hasMarkerMid,
-          });
+          // TODO: get rid of functions returns
+          if (data.length) {
+            const includesVertices = data.some(
+              (item) => item.command !== 'm' && item.command !== 'M',
+            );
+            convertToRelative(data);
+
+            data = filters(data, newParams, {
+              isSafeToUseZ,
+              isSafeToRemove,
+              hasMarkerMid,
+            });
+
+            if (utilizeAbsolute) {
+              data = convertToMixed(data, newParams);
+            }
+
+            const hasMarker =
+              node.attributes['marker-start'] != null ||
+              node.attributes['marker-end'] != null;
+            const isMarkersOnlyPath =
+              hasMarker &&
+              includesVertices &&
+              data.every(
+                (item) => item.command === 'm' || item.command === 'M',
+              );
+
+            if (isMarkersOnlyPath) {
+              data.push({
+                command: 'z',
+                args: [],
+              });
+            }
+
+            // @ts-expect-error
+            js2path(node, data, newParams);
+          }
         }
       },
     },
   };
-};
-
-/**
- * Set module-level precision state for the current path.
- *
- * @param {number | false} floatPrecision
- * @param {MakeArcs | undefined} makeArcs
- */
-const initPrecisionState = (floatPrecision, makeArcs) => {
-  precision = floatPrecision;
-  error =
-    precision !== false ? +Math.pow(0.1, precision).toFixed(precision) : 1e-2;
-  roundData =
-    precision && precision > 0 && precision < 20 ? strongRound : round;
-  if (makeArcs) {
-    arcThreshold = makeArcs.threshold;
-    arcTolerance = makeArcs.tolerance;
-  }
-};
-
-/**
- * @param {any} computedStyle
- * @returns {boolean}
- */
-const hasMaybeStroke = (computedStyle) =>
-  computedStyle.stroke &&
-  (computedStyle.stroke.type === 'dynamic' ||
-    computedStyle.stroke.value !== 'none');
-
-/**
- * @param {any} computedStyle
- * @returns {boolean}
- */
-const hasMaybeLinecap = (computedStyle) =>
-  computedStyle['stroke-linecap'] &&
-  (computedStyle['stroke-linecap'].type === 'dynamic' ||
-    computedStyle['stroke-linecap'].value !== 'butt');
-
-/**
- * @param {any} computedStyle
- * @returns {boolean}
- */
-const hasRoundLinecapAndJoin = (computedStyle) =>
-  computedStyle['stroke-linecap']?.type === 'static' &&
-  computedStyle['stroke-linecap'].value === 'round' &&
-  computedStyle['stroke-linejoin']?.type === 'static' &&
-  computedStyle['stroke-linejoin'].value === 'round';
-
-/**
- * @param {any} computedStyle
- * @returns {{ isSafeToUseZ: boolean, isSafeToRemove: (isFirstDraw: boolean, safeIfNotFirstDraw: boolean) => boolean }}
- */
-const createSafetyChecks = (computedStyle) => {
-  const maybeHasStroke = hasMaybeStroke(computedStyle);
-  const maybeHasLinecap = hasMaybeLinecap(computedStyle);
-  const isSafeToUseZ = maybeHasStroke
-    ? hasRoundLinecapAndJoin(computedStyle)
-    : true;
-  const isSafeToRemove = (
-    /** @type {boolean} */ isFirstDraw,
-    /** @type {boolean} */ safeIfNotFirstDraw,
-  ) => {
-    if (!maybeHasStroke) {
-      return true;
-    }
-    if (isFirstDraw) {
-      return !maybeHasLinecap;
-    } else {
-      return safeIfNotFirstDraw;
-    }
-  };
-  return { isSafeToUseZ, isSafeToRemove };
-};
-
-/**
- * Run the conversion pipeline on a non-empty path and write it back.
- *
- * @param {import('../lib/types.js').XastElement} node
- * @param {import('../lib/types.js').PathDataItem[]} pathData
- * @param {InternalParams} newParams
- * @param {boolean} utilizeAbsolute
- * @param {{ isSafeToUseZ: boolean, isSafeToRemove: (isFirstDraw: boolean, safeIfNotFirstDraw: boolean) => boolean, hasMarkerMid: boolean }} flags
- */
-const optimizePathNode = (
-  node,
-  pathData,
-  newParams,
-  utilizeAbsolute,
-  flags,
-) => {
-  let data = pathData;
-  const includesVertices = data.some(
-    (item) => item.command !== 'm' && item.command !== 'M',
-  );
-  convertToRelative(data);
-
-  data = filters(data, newParams, flags);
-
-  if (utilizeAbsolute) {
-    data = convertToMixed(data, newParams);
-  }
-
-  const hasMarker =
-    node.attributes['marker-start'] != null ||
-    node.attributes['marker-end'] != null;
-  const isMarkersOnlyPath =
-    hasMarker &&
-    includesVertices &&
-    data.every((item) => item.command === 'm' || item.command === 'M');
-
-  if (isMarkersOnlyPath) {
-    data.push({
-      command: 'z',
-      args: [],
-    });
-  }
-
-  // @ts-expect-error
-  js2path(node, data, newParams);
 };
 
 /**
@@ -313,8 +258,8 @@ const convertToRelative = (pathData) => {
       start[1] = cursor[1];
     }
 
-    // lineto (x y) and smooth quadratic Bézier curveto (x y)
-    else if (command === 'l' || command === 't') {
+    // lineto (x y)
+    else if (command === 'l') {
       cursor[0] += args[0];
       cursor[1] += args[1];
     } else if (command === 'L') {
@@ -363,8 +308,8 @@ const convertToRelative = (pathData) => {
       cursor[1] += args[5];
     }
 
-    // smooth curveto (x2 y2 x y) and quadratic Bézier curveto (x1 y1 x y)
-    else if (command === 's' || command === 'q') {
+    // smooth curveto (x2 y2 x y)
+    else if (command === 's') {
       cursor[0] += args[2];
       cursor[1] += args[3];
     } else if (command === 'S') {
@@ -379,7 +324,10 @@ const convertToRelative = (pathData) => {
     }
 
     // quadratic Bézier curveto (x1 y1 x y)
-    else if (command === 'Q') {
+    else if (command === 'q') {
+      cursor[0] += args[2];
+      cursor[1] += args[3];
+    } else if (command === 'Q') {
       // Q → q
       command = 'q';
       args[0] -= cursor[0];
@@ -391,7 +339,10 @@ const convertToRelative = (pathData) => {
     }
 
     // smooth quadratic Bézier curveto (x y)
-    else if (command === 'T') {
+    else if (command === 't') {
+      cursor[0] += args[0];
+      cursor[1] += args[1];
+    } else if (command === 'T') {
       // T → t
       command = 't';
       args[0] -= cursor[0];
@@ -433,30 +384,6 @@ const convertToRelative = (pathData) => {
   }
 
   return pathData;
-};
-
-/**
- * Check whether a cubic curve following the previous item can become a
- * smooth shorthand.
- *
- * @param {any} prev
- * @param {number[]} data
- * @returns {boolean}
- */
-const canCurveBeSmooth = (prev, data) => {
-  if (prev.command === 'c') {
-    return (
-      Math.abs(data[0] - -(prev.args[2] - prev.args[4])) < error &&
-      Math.abs(data[1] - -(prev.args[3] - prev.args[5])) < error
-    );
-  }
-  if (prev.command === 's') {
-    return (
-      Math.abs(data[0] - -(prev.args[0] - prev.args[2])) < error &&
-      Math.abs(data[1] - -(prev.args[1] - prev.args[3])) < error
-    );
-  }
-  return Math.abs(data[0]) < error && Math.abs(data[1]) < error;
 };
 
 /**
@@ -855,9 +782,32 @@ function filters(path, params, { isSafeToUseZ, isSafeToRemove, hasMarkerMid }) {
         // curveto
         if (command === 'c') {
           // c + c → c + s
+          if (
+            prev.command === 'c' &&
+            Math.abs(data[0] - -(prev.args[2] - prev.args[4])) < error &&
+            Math.abs(data[1] - -(prev.args[3] - prev.args[5])) < error
+          ) {
+            command = 's';
+            data = data.slice(2);
+          }
+
           // s + c → s + s
+          else if (
+            prev.command === 's' &&
+            Math.abs(data[0] - -(prev.args[0] - prev.args[2])) < error &&
+            Math.abs(data[1] - -(prev.args[1] - prev.args[3])) < error
+          ) {
+            command = 's';
+            data = data.slice(2);
+          }
+
           // [^cs] + c → [^cs] + s
-          if (canCurveBeSmooth(prev, data)) {
+          else if (
+            prev.command !== 'c' &&
+            prev.command !== 's' &&
+            Math.abs(data[0]) < error &&
+            Math.abs(data[1]) < error
+          ) {
             command = 's';
             data = data.slice(2);
           }
@@ -1408,3 +1358,41 @@ function data2Path(params, pathData) {
     return pathString + item.command + strData;
   }, '');
 }
+
+/**
+ * Whether linecap and linejoin are both statically round.
+ *
+ * @param {any} computedStyle
+ * @returns {boolean}
+ */
+const hasRoundLinecapAndJoin = (computedStyle) =>
+  computedStyle['stroke-linecap']?.type === 'static' &&
+  computedStyle['stroke-linecap'].value === 'round' &&
+  computedStyle['stroke-linejoin']?.type === 'static' &&
+  computedStyle['stroke-linejoin'].value === 'round';
+
+/**
+ * @param {any} computedStyle
+ * @returns {{ isSafeToUseZ: boolean, isSafeToRemove: (isFirstDraw: boolean, safeIfNotFirstDraw: boolean) => boolean }}
+ */
+const createSafetyChecks = (computedStyle) => {
+  const maybeHasStroke = hasMaybeStroke(computedStyle);
+  const maybeHasLinecap = hasMaybeLinecap(computedStyle);
+  const isSafeToUseZ = maybeHasStroke
+    ? hasRoundLinecapAndJoin(computedStyle)
+    : true;
+  const isSafeToRemove = (
+    /** @type {boolean} */ isFirstDraw,
+    /** @type {boolean} */ safeIfNotFirstDraw,
+  ) => {
+    if (!maybeHasStroke) {
+      return true;
+    }
+    if (isFirstDraw) {
+      return !maybeHasLinecap;
+    } else {
+      return safeIfNotFirstDraw;
+    }
+  };
+  return { isSafeToUseZ, isSafeToRemove };
+};
