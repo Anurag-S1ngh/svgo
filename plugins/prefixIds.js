@@ -121,6 +121,184 @@ const generatePrefix = (body, node, info, prefixGenerator, delim, history) => {
 };
 
 /**
+ * @param {string | undefined} value
+ * @returns {boolean}
+ */
+const hasValue = (value) => value != null && value.length !== 0;
+
+/**
+ * Prefix a single css-tree node in place when it is a selector or url().
+ *
+ * @param {csstree.CssNode} cssNode
+ * @param {(id: string) => string} prefixGenerator
+ * @param {boolean} prefixIds
+ * @param {boolean} prefixClassNames
+ * @returns {void}
+ */
+const prefixCssNode = (
+  cssNode,
+  prefixGenerator,
+  prefixIds,
+  prefixClassNames,
+) => {
+  if (
+    (prefixIds && cssNode.type === 'IdSelector') ||
+    (prefixClassNames && cssNode.type === 'ClassSelector')
+  ) {
+    cssNode.name = prefixId(prefixGenerator, cssNode.name);
+    return;
+  }
+  if (cssNode.type === 'Url' && cssNode.value.length > 0) {
+    const prefixed = prefixReference(prefixGenerator, unquote(cssNode.value));
+    if (prefixed != null) {
+      cssNode.value = prefixed;
+    }
+  }
+};
+
+/**
+ * Prefix id/class selectors and url() references in a <style> element.
+ *
+ * @param {import('../lib/types.js').XastElement} node
+ * @param {(id: string) => string} prefixGenerator
+ * @param {boolean} prefixIds
+ * @param {boolean} prefixClassNames
+ * @returns {boolean} false when processing of the element must stop entirely.
+ */
+const prefixStyleElement = (
+  node,
+  prefixGenerator,
+  prefixIds,
+  prefixClassNames,
+) => {
+  // skip empty <style/> elements
+  if (node.children.length === 0) {
+    return false;
+  }
+
+  for (const child of node.children) {
+    if (child.type !== 'text' && child.type !== 'cdata') {
+      continue;
+    }
+
+    /** @type {?csstree.CssNode} */
+    let cssAst;
+    try {
+      cssAst = csstree.parse(child.value, {
+        parseValue: true,
+        parseCustomProperty: false,
+      });
+    } catch {
+      return false;
+    }
+
+    csstree.walk(cssAst, (cssNode) => {
+      prefixCssNode(cssNode, prefixGenerator, prefixIds, prefixClassNames);
+    });
+
+    child.value = csstree.generate(cssAst);
+  }
+  return true;
+};
+
+/**
+ * Prefix an ID attribute value.
+ *
+ * @param {import('../lib/types.js').XastElement} node
+ * @param {(id: string) => string} prefixGenerator
+ * @returns {void}
+ */
+const prefixIdAttribute = (node, prefixGenerator) => {
+  if (hasValue(node.attributes.id)) {
+    node.attributes.id = prefixId(prefixGenerator, node.attributes.id);
+  }
+};
+
+/**
+ * Prefix a class attribute value.
+ *
+ * @param {import('../lib/types.js').XastElement} node
+ * @param {(id: string) => string} prefixGenerator
+ * @returns {void}
+ */
+const prefixClassAttribute = (node, prefixGenerator) => {
+  if (hasValue(node.attributes.class)) {
+    node.attributes.class = node.attributes.class
+      .split(/\s+/)
+      .map((name) => prefixId(prefixGenerator, name))
+      .join(' ');
+  }
+};
+
+/**
+ * Prefix href attribute values. xlink:href is deprecated, must be still
+ * supported.
+ *
+ * @param {import('../lib/types.js').XastElement} node
+ * @param {(id: string) => string} prefixGenerator
+ * @returns {void}
+ */
+const prefixHrefAttributes = (node, prefixGenerator) => {
+  for (const name of ['href', 'xlink:href']) {
+    if (!hasValue(node.attributes[name])) {
+      continue;
+    }
+    const prefixed = prefixReference(prefixGenerator, node.attributes[name]);
+    if (prefixed != null) {
+      node.attributes[name] = prefixed;
+    }
+  }
+};
+
+/**
+ * Prefix url() references in attribute values.
+ *
+ * @param {import('../lib/types.js').XastElement} node
+ * @param {(id: string) => string} prefixGenerator
+ * @returns {void}
+ */
+const prefixUrlAttributes = (node, prefixGenerator) => {
+  for (const name of referencesProps) {
+    if (!hasValue(node.attributes[name])) {
+      continue;
+    }
+    node.attributes[name] = node.attributes[name].replace(
+      /\burl\((["'])?(#.+?)\1\)/gi,
+      (match, _, url) => {
+        const prefixed = prefixReference(prefixGenerator, url);
+        if (prefixed == null) {
+          return match;
+        }
+        return `url(${prefixed})`;
+      },
+    );
+  }
+};
+
+/**
+ * Prefix begin/end attribute values.
+ *
+ * @param {import('../lib/types.js').XastElement} node
+ * @param {(id: string) => string} prefixGenerator
+ * @returns {void}
+ */
+const prefixTimingAttributes = (node, prefixGenerator) => {
+  for (const name of ['begin', 'end']) {
+    if (!hasValue(node.attributes[name])) {
+      continue;
+    }
+    const parts = node.attributes[name].split(/\s*;\s+/).map((val) => {
+      if (val.endsWith('.end') || val.endsWith('.start')) {
+        const [id, postfix] = val.split('.');
+        return `${prefixId(prefixGenerator, id)}.${postfix}`;
+      }
+      return val;
+    });
+    node.attributes[name] = parts.join('; ');
+  }
+};
+
+/**
  * Prefixes identifiers
  *
  * @author strarsis <strarsis@gmail.com>
@@ -149,125 +327,27 @@ export const fn = (_root, params, info) => {
           generatePrefix(id, node, info, prefix, delim, prefixMap);
 
         // prefix id/class selectors and url() references in styles
-        if (node.name === 'style') {
-          // skip empty <style/> elements
-          if (node.children.length === 0) {
-            return;
-          }
-
-          for (const child of node.children) {
-            if (child.type !== 'text' && child.type !== 'cdata') {
-              continue;
-            }
-
-            const cssText = child.value;
-            /** @type {?csstree.CssNode} */
-            let cssAst;
-            try {
-              cssAst = csstree.parse(cssText, {
-                parseValue: true,
-                parseCustomProperty: false,
-              });
-            } catch {
-              return;
-            }
-
-            csstree.walk(cssAst, (node) => {
-              if (
-                (prefixIds && node.type === 'IdSelector') ||
-                (prefixClassNames && node.type === 'ClassSelector')
-              ) {
-                node.name = prefixId(prefixGenerator, node.name);
-                return;
-              }
-              if (node.type === 'Url' && node.value.length > 0) {
-                const prefixed = prefixReference(
-                  prefixGenerator,
-                  unquote(node.value),
-                );
-                if (prefixed != null) {
-                  node.value = prefixed;
-                }
-              }
-            });
-
-            child.value = csstree.generate(cssAst);
-          }
-        }
-
-        // prefix an ID attribute value
         if (
-          prefixIds &&
-          node.attributes.id != null &&
-          node.attributes.id.length !== 0
+          node.name === 'style' &&
+          !prefixStyleElement(
+            node,
+            prefixGenerator,
+            prefixIds,
+            prefixClassNames,
+          )
         ) {
-          node.attributes.id = prefixId(prefixGenerator, node.attributes.id);
+          return;
         }
 
-        // prefix a class attribute value
-        if (
-          prefixClassNames &&
-          node.attributes.class != null &&
-          node.attributes.class.length !== 0
-        ) {
-          node.attributes.class = node.attributes.class
-            .split(/\s+/)
-            .map((name) => prefixId(prefixGenerator, name))
-            .join(' ');
+        if (prefixIds) {
+          prefixIdAttribute(node, prefixGenerator);
         }
-
-        // prefix an href attribute value
-        // xlink:href is deprecated, must be still supported
-        for (const name of ['href', 'xlink:href']) {
-          if (
-            node.attributes[name] != null &&
-            node.attributes[name].length !== 0
-          ) {
-            const prefixed = prefixReference(
-              prefixGenerator,
-              node.attributes[name],
-            );
-            if (prefixed != null) {
-              node.attributes[name] = prefixed;
-            }
-          }
+        if (prefixClassNames) {
+          prefixClassAttribute(node, prefixGenerator);
         }
-
-        // prefix a URL attribute value
-        for (const name of referencesProps) {
-          if (
-            node.attributes[name] != null &&
-            node.attributes[name].length !== 0
-          ) {
-            node.attributes[name] = node.attributes[name].replace(
-              /\burl\((["'])?(#.+?)\1\)/gi,
-              (match, _, url) => {
-                const prefixed = prefixReference(prefixGenerator, url);
-                if (prefixed == null) {
-                  return match;
-                }
-                return `url(${prefixed})`;
-              },
-            );
-          }
-        }
-
-        // prefix begin/end attribute value
-        for (const name of ['begin', 'end']) {
-          if (
-            node.attributes[name] != null &&
-            node.attributes[name].length !== 0
-          ) {
-            const parts = node.attributes[name].split(/\s*;\s+/).map((val) => {
-              if (val.endsWith('.end') || val.endsWith('.start')) {
-                const [id, postfix] = val.split('.');
-                return `${prefixId(prefixGenerator, id)}.${postfix}`;
-              }
-              return val;
-            });
-            node.attributes[name] = parts.join('; ');
-          }
-        }
+        prefixHrefAttributes(node, prefixGenerator);
+        prefixUrlAttributes(node, prefixGenerator);
+        prefixTimingAttributes(node, prefixGenerator);
       },
     },
   };
