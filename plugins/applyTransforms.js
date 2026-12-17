@@ -12,6 +12,148 @@ import { includesUrlReference, removeLeadingZero } from '../lib/svgo/tools.js';
 const regNumericValues = /[-+]?(\d*\.\d+|\d+\.?)(?:[eE][-+]?\d+)?/g;
 
 /**
+ * @param {string} value
+ * @param {number} scale
+ * @returns {string}
+ */
+const scaleNumericValues = (value, scale) =>
+  value
+    .trim()
+    .replace(regNumericValues, (num) => removeLeadingZero(Number(num) * scale));
+
+/**
+ * @param {import('../lib/types.js').XastElement} node
+ * @param {string | null} strokeWidth
+ * @param {number} scale
+ */
+const scaleStrokeAttributes = (node, strokeWidth, scale) => {
+  node.attributes['stroke-width'] = scaleNumericValues(
+    strokeWidth || attrsGroupsDefaults.presentation['stroke-width'],
+    scale,
+  );
+
+  if (node.attributes['stroke-dashoffset'] != null) {
+    node.attributes['stroke-dashoffset'] = scaleNumericValues(
+      node.attributes['stroke-dashoffset'],
+      scale,
+    );
+  }
+
+  if (node.attributes['stroke-dasharray'] != null) {
+    node.attributes['stroke-dasharray'] = scaleNumericValues(
+      node.attributes['stroke-dasharray'],
+      scale,
+    );
+  }
+};
+
+/**
+ * @param {import('../lib/types.js').XastElement} node
+ * @returns {boolean}
+ */
+const isTransformCandidate = (node) => {
+  if (node.attributes.d == null) {
+    return false;
+  }
+
+  // stroke and stroke-width can be redefined with <use>
+  if (node.attributes.id != null) {
+    return false;
+  }
+
+  return hasTransformableAttributes(node);
+};
+
+/**
+ * @param {ReturnType<typeof computeStyle>} computedStyle
+ * @param {import('../lib/types.js').XastElement} node
+ * @returns {boolean}
+ */
+const isTransformOverridden = (computedStyle, node) => {
+  const transformStyle = computedStyle.transform;
+  return (
+    transformStyle.type === 'static' &&
+    transformStyle.value !== node.attributes.transform
+  );
+};
+
+/**
+ * @param {{ type: string, value?: string } | undefined} style
+ * @returns {string | null}
+ */
+const getStaticValue = (style) =>
+  style?.type === 'static' ? (style.value ?? null) : null;
+
+/**
+ * @param {ReturnType<typeof computeStyle>} computedStyle
+ * @returns {boolean}
+ */
+const hasDynamicStroke = (computedStyle) =>
+  computedStyle.stroke?.type === 'dynamic' ||
+  computedStyle['stroke-width']?.type === 'dynamic';
+
+/**
+ * Transforms stroke related attributes when the matrix allows it.
+ *
+ * @param {import('../lib/types.js').XastElement} node
+ * @param {{ applyTransformsStroked: boolean }} params
+ * @param {ReadonlyArray<number>} data
+ * @param {string | null} strokeWidth
+ * @param {number} scale
+ * @returns {boolean} false when the path must be left untouched
+ */
+const applyStrokeTransform = (node, params, data, strokeWidth, scale) => {
+  if (!params.applyTransformsStroked) {
+    return false;
+  }
+
+  // stroke cannot be transformed with different vertical and horizontal scale or skew
+  if (hasUnsupportedStrokeMatrix(data)) {
+    return false;
+  }
+
+  // apply transform to stroke-width, stroke-dashoffset and stroke-dasharray
+  if (
+    scale !== 1 &&
+    node.attributes['vector-effect'] !== 'non-scaling-stroke'
+  ) {
+    scaleStrokeAttributes(node, strokeWidth, scale);
+  }
+  return true;
+};
+
+/**
+ * @param {ReadonlyArray<number>} data
+ * @returns {boolean}
+ */
+const hasUnsupportedStrokeMatrix = (data) => {
+  const isRotation = data[0] === data[3] && data[1] === -data[2];
+  const isReflection = data[0] === -data[3] && data[1] === data[2];
+  return !isRotation && !isReflection;
+};
+
+/**
+ * @param {import('../lib/types.js').XastElement} node
+ * @returns {boolean}
+ */
+const hasTransformableAttributes = (node) => {
+  const { transform, style } = node.attributes;
+  // if there are no 'stroke' attr and references to other objects such as
+  // gradients or clip-path which are also subjects to transform.
+  if (transform == null || transform === '') {
+    return false;
+  }
+  // styles are not considered when applying transform
+  // can be fixed properly with new style engine
+  if (style != null) {
+    return false;
+  }
+  return !Object.entries(node.attributes).some(
+    ([name, value]) => referencesProps.has(name) && includesUrlReference(value),
+  );
+};
+
+/**
  * Apply transformation(s) to the Path data.
  *
  * @type {import('../lib/types.js').Plugin<{
@@ -24,39 +166,14 @@ export const applyTransforms = (root, params) => {
   return {
     element: {
       enter: (node) => {
-        if (node.attributes.d == null) {
-          return;
-        }
-
-        // stroke and stroke-width can be redefined with <use>
-        if (node.attributes.id != null) {
-          return;
-        }
-
-        // if there are no 'stroke' attr and references to other objects such as
-        // gradients or clip-path which are also subjects to transform.
-        if (
-          node.attributes.transform == null ||
-          node.attributes.transform === '' ||
-          // styles are not considered when applying transform
-          // can be fixed properly with new style engine
-          node.attributes.style != null ||
-          Object.entries(node.attributes).some(
-            ([name, value]) =>
-              referencesProps.has(name) && includesUrlReference(value),
-          )
-        ) {
+        if (!isTransformCandidate(node)) {
           return;
         }
 
         const computedStyle = computeStyle(stylesheet, node);
-        const transformStyle = computedStyle.transform;
 
         // Transform overridden in <style> tag which is not considered
-        if (
-          transformStyle.type === 'static' &&
-          transformStyle.value !== node.attributes.transform
-        ) {
+        if (isTransformOverridden(computedStyle, node)) {
           return;
         }
 
@@ -64,21 +181,11 @@ export const applyTransforms = (root, params) => {
           transform2js(node.attributes.transform),
         );
 
-        const stroke =
-          computedStyle.stroke?.type === 'static'
-            ? computedStyle.stroke.value
-            : null;
-
-        const strokeWidth =
-          computedStyle['stroke-width']?.type === 'static'
-            ? computedStyle['stroke-width'].value
-            : null;
+        const stroke = getStaticValue(computedStyle.stroke);
+        const strokeWidth = getStaticValue(computedStyle['stroke-width']);
         const transformPrecision = params.transformPrecision;
 
-        if (
-          computedStyle.stroke?.type === 'dynamic' ||
-          computedStyle['stroke-width']?.type === 'dynamic'
-        ) {
+        if (hasDynamicStroke(computedStyle)) {
           return;
         }
 
@@ -88,53 +195,12 @@ export const applyTransforms = (root, params) => {
           ),
         );
 
-        if (stroke && stroke != 'none') {
-          if (!params.applyTransformsStroked) {
-            return;
-          }
-
-          // stroke cannot be transformed with different vertical and horizontal scale or skew
-          if (
-            (matrix.data[0] !== matrix.data[3] ||
-              matrix.data[1] !== -matrix.data[2]) &&
-            (matrix.data[0] !== -matrix.data[3] ||
-              matrix.data[1] !== matrix.data[2])
-          ) {
-            return;
-          }
-
-          // apply transform to stroke-width, stroke-dashoffset and stroke-dasharray
-          if (scale !== 1) {
-            if (node.attributes['vector-effect'] !== 'non-scaling-stroke') {
-              node.attributes['stroke-width'] = (
-                strokeWidth || attrsGroupsDefaults.presentation['stroke-width']
-              )
-                .trim()
-                .replace(regNumericValues, (num) =>
-                  removeLeadingZero(Number(num) * scale),
-                );
-
-              if (node.attributes['stroke-dashoffset'] != null) {
-                node.attributes['stroke-dashoffset'] = node.attributes[
-                  'stroke-dashoffset'
-                ]
-                  .trim()
-                  .replace(regNumericValues, (num) =>
-                    removeLeadingZero(Number(num) * scale),
-                  );
-              }
-
-              if (node.attributes['stroke-dasharray'] != null) {
-                node.attributes['stroke-dasharray'] = node.attributes[
-                  'stroke-dasharray'
-                ]
-                  .trim()
-                  .replace(regNumericValues, (num) =>
-                    removeLeadingZero(Number(num) * scale),
-                  );
-              }
-            }
-          }
+        if (
+          stroke &&
+          stroke != 'none' &&
+          !applyStrokeTransform(node, params, matrix.data, strokeWidth, scale)
+        ) {
+          return;
         }
 
         const pathData = path2js(node);
