@@ -54,21 +54,6 @@ const preservedPseudos = [
  */
 
 /**
- * @param {SelectorEntry[]} selectors
- * @returns {SelectorEntry[]}
- */
-const sortBySpecificity = (selectors) => {
-  return selectors
-    .slice()
-    .sort((a, b) => {
-      const aSpecificity = syntax.specificity(a.item.data);
-      const bSpecificity = syntax.specificity(b.item.data);
-      return compareSpecificity(aSpecificity, bSpecificity);
-    })
-    .reverse();
-};
-
-/**
  * @param {import('../lib/types.js').XastParent} root
  * @param {string} selectorText
  * @returns {import('../lib/types.js').XastElement[] | null} null if the
@@ -177,9 +162,6 @@ const inlineIntoElement = (selectedEl, selector, selectors) => {
     /** @param {csstree.Declaration} ruleDeclaration */
     enter(ruleDeclaration) {
       // existing inline styles have higher priority
-      // no inline styles, external styles,                                    external styles used
-      // inline styles,    external styles same   priority as inline styles,   inline   styles used
-      // inline styles,    external styles higher priority than inline styles, external styles used
       removePresentationAttribute(
         selectedEl,
         ruleDeclaration.property,
@@ -209,10 +191,8 @@ const inlineSelector = (
   onlyMatchedOnce,
   removeMatchedSelectors,
 ) => {
-  // match selectors
   const selectorText = csstree.generate(selector.item.data);
   const matchedElements = findMatchedElements(root, selectorText);
-  // nothing selected
   if (matchedElements == null || matchedElements.length === 0) {
     return;
   }
@@ -283,8 +263,6 @@ const cleanUpId = (selectedEl, selector, selectors) => {
 };
 
 /**
- * Clean up matched class + ID attribute values.
- *
  * @param {SelectorEntry[]} sortedSelectors
  * @param {SelectorEntry[]} selectors
  * @param {boolean} onlyMatchedOnce
@@ -311,9 +289,7 @@ const cleanUpMatchedAttributes = (
   }
 };
 
-/**
- * @param {StyleEntry} style
- */
+/** @param {StyleEntry} style */
 const updateStyleElement = (style) => {
   csstree.walk(style.cssAst, {
     visit: 'Rule',
@@ -493,7 +469,14 @@ export const fn = (root, params) => {
         if (styles.length === 0) {
           return;
         }
-        const sortedSelectors = sortBySpecificity(selectors);
+        const sortedSelectors = selectors
+          .slice()
+          .sort((a, b) => {
+            const aSpecificity = syntax.specificity(a.item.data);
+            const bSpecificity = syntax.specificity(b.item.data);
+            return compareSpecificity(aSpecificity, bSpecificity);
+          })
+          .reverse();
 
         for (const selector of sortedSelectors) {
           inlineSelector(
