@@ -183,7 +183,14 @@ export const fn = (root, params) => {
         if (styles.length === 0) {
           return;
         }
-        const sortedSelectors = sortBySpecificity(selectors);
+        const sortedSelectors = selectors
+          .slice()
+          .sort((a, b) => {
+            const aSpecificity = syntax.specificity(a.item.data);
+            const bSpecificity = syntax.specificity(b.item.data);
+            return compareSpecificity(aSpecificity, bSpecificity);
+          })
+          .reverse();
 
         inlineSelectors(root, sortedSelectors, selectors, {
           onlyMatchedOnce,
@@ -206,42 +213,14 @@ export const fn = (root, params) => {
 };
 
 /**
- * @typedef {{
- *   node: import('../lib/types.js').XastElement,
- *   parentNode: import('../lib/types.js').XastParent,
- *   cssAst: csstree.StyleSheet
- * }} StyleEntry
+ * @typedef {{ node: import('../lib/types.js').XastElement, parentNode: import('../lib/types.js').XastParent, cssAst: csstree.StyleSheet }} StyleEntry
+ * @typedef {{ node: csstree.Selector, item: csstree.ListItem<csstree.CssNode>, rule: csstree.Rule, matchedElements?: import('../lib/types.js').XastElement[] }} SelectorEntry
  */
-
-/**
- * @typedef {{
- *   node: csstree.Selector,
- *   item: csstree.ListItem<csstree.CssNode>,
- *   rule: csstree.Rule,
- *   matchedElements?: import('../lib/types.js').XastElement[]
- * }} SelectorEntry
- */
-
-/**
- * @param {SelectorEntry[]} selectors
- * @returns {SelectorEntry[]}
- */
-const sortBySpecificity = (selectors) => {
-  return selectors
-    .slice()
-    .sort((a, b) => {
-      const aSpecificity = syntax.specificity(a.item.data);
-      const bSpecificity = syntax.specificity(b.item.data);
-      return compareSpecificity(aSpecificity, bSpecificity);
-    })
-    .reverse();
-};
 
 /**
  * @param {import('../lib/types.js').XastRoot} root
  * @param {string} selectorText
- * @returns {import('../lib/types.js').XastElement[] | null} null when the
- *   selector could not be evaluated.
+ * @returns {import('../lib/types.js').XastElement[] | null} null on failure
  */
 const findMatchedElements = (root, selectorText) => {
   /** @type {import('../lib/types.js').XastElement[]} */
@@ -259,20 +238,6 @@ const findMatchedElements = (root, selectorText) => {
 };
 
 /**
- * @param {import('../lib/types.js').XastElement[]} matchedElements
- * @param {boolean} onlyMatchedOnce
- * @returns {boolean}
- */
-const shouldSkipMatches = (matchedElements, onlyMatchedOnce) => {
-  // nothing selected
-  if (matchedElements.length === 0) {
-    return true;
-  }
-  // skip selectors that match more than once if option onlyMatchedOnce is enabled
-  return onlyMatchedOnce && matchedElements.length > 1;
-};
-
-/**
  * @param {import('../lib/types.js').XastRoot} root
  * @param {SelectorEntry[]} sortedSelectors
  * @param {SelectorEntry[]} selectors
@@ -283,9 +248,12 @@ const inlineSelectors = (root, sortedSelectors, selectors, options) => {
     // match selectors
     const selectorText = csstree.generate(selector.item.data);
     const matchedElements = findMatchedElements(root, selectorText);
+    // nothing selected, or skip selectors that match more than once if
+    // option onlyMatchedOnce is enabled
     if (
       matchedElements == null ||
-      shouldSkipMatches(matchedElements, options.onlyMatchedOnce)
+      matchedElements.length === 0 ||
+      (options.onlyMatchedOnce && matchedElements.length > 1)
     ) {
       continue;
     }
