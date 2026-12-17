@@ -133,92 +133,147 @@ export const fn = (root, params) => {
   return {
     element: {
       enter: (node) => {
-        if (pathElems.has(node.name) && node.attributes.d != null) {
-          const computedStyle = computeStyle(stylesheet, node);
-          precision = floatPrecision;
-          error =
-            precision !== false
-              ? +Math.pow(0.1, precision).toFixed(precision)
-              : 1e-2;
-          roundData =
-            precision && precision > 0 && precision < 20 ? strongRound : round;
-          if (makeArcs) {
-            arcThreshold = makeArcs.threshold;
-            arcTolerance = makeArcs.tolerance;
-          }
-          const hasMarkerMid = computedStyle['marker-mid'] != null;
+        if (!pathElems.has(node.name) || node.attributes.d == null) {
+          return;
+        }
+        const computedStyle = computeStyle(stylesheet, node);
+        initPrecisionState(floatPrecision, makeArcs);
+        const hasMarkerMid = computedStyle['marker-mid'] != null;
+        const { isSafeToUseZ, isSafeToRemove } =
+          createSafetyChecks(computedStyle);
 
-          const maybeHasStroke =
-            computedStyle.stroke &&
-            (computedStyle.stroke.type === 'dynamic' ||
-              computedStyle.stroke.value !== 'none');
-          const maybeHasLinecap =
-            computedStyle['stroke-linecap'] &&
-            (computedStyle['stroke-linecap'].type === 'dynamic' ||
-              computedStyle['stroke-linecap'].value !== 'butt');
-          const isSafeToUseZ = maybeHasStroke
-            ? computedStyle['stroke-linecap']?.type === 'static' &&
-              computedStyle['stroke-linecap'].value === 'round' &&
-              computedStyle['stroke-linejoin']?.type === 'static' &&
-              computedStyle['stroke-linejoin'].value === 'round'
-            : true;
-          const isSafeToRemove = (
-            /** @type {boolean} */ isFirstDraw,
-            /** @type {boolean} */ safeIfNotFirstDraw,
-          ) => {
-            if (!maybeHasStroke) {
-              return true;
-            }
-            if (isFirstDraw) {
-              return !maybeHasLinecap;
-            } else {
-              return safeIfNotFirstDraw;
-            }
-          };
+        const data = path2js(node);
 
-          let data = path2js(node);
-
-          // TODO: get rid of functions returns
-          if (data.length) {
-            const includesVertices = data.some(
-              (item) => item.command !== 'm' && item.command !== 'M',
-            );
-            convertToRelative(data);
-
-            data = filters(data, newParams, {
-              isSafeToUseZ,
-              isSafeToRemove,
-              hasMarkerMid,
-            });
-
-            if (utilizeAbsolute) {
-              data = convertToMixed(data, newParams);
-            }
-
-            const hasMarker =
-              node.attributes['marker-start'] != null ||
-              node.attributes['marker-end'] != null;
-            const isMarkersOnlyPath =
-              hasMarker &&
-              includesVertices &&
-              data.every(
-                (item) => item.command === 'm' || item.command === 'M',
-              );
-
-            if (isMarkersOnlyPath) {
-              data.push({
-                command: 'z',
-                args: [],
-              });
-            }
-
-            // @ts-expect-error
-            js2path(node, data, newParams);
-          }
+        // TODO: get rid of functions returns
+        if (data.length) {
+          optimizePathNode(node, data, newParams, utilizeAbsolute, {
+            isSafeToUseZ,
+            isSafeToRemove,
+            hasMarkerMid,
+          });
         }
       },
     },
   };
+};
+
+/**
+ * Set module-level precision state for the current path.
+ *
+ * @param {number | false} floatPrecision
+ * @param {MakeArcs | undefined} makeArcs
+ */
+const initPrecisionState = (floatPrecision, makeArcs) => {
+  precision = floatPrecision;
+  error =
+    precision !== false ? +Math.pow(0.1, precision).toFixed(precision) : 1e-2;
+  roundData =
+    precision && precision > 0 && precision < 20 ? strongRound : round;
+  if (makeArcs) {
+    arcThreshold = makeArcs.threshold;
+    arcTolerance = makeArcs.tolerance;
+  }
+};
+
+/**
+ * @param {any} computedStyle
+ * @returns {boolean}
+ */
+const hasMaybeStroke = (computedStyle) =>
+  computedStyle.stroke &&
+  (computedStyle.stroke.type === 'dynamic' ||
+    computedStyle.stroke.value !== 'none');
+
+/**
+ * @param {any} computedStyle
+ * @returns {boolean}
+ */
+const hasMaybeLinecap = (computedStyle) =>
+  computedStyle['stroke-linecap'] &&
+  (computedStyle['stroke-linecap'].type === 'dynamic' ||
+    computedStyle['stroke-linecap'].value !== 'butt');
+
+/**
+ * @param {any} computedStyle
+ * @returns {boolean}
+ */
+const hasRoundLinecapAndJoin = (computedStyle) =>
+  computedStyle['stroke-linecap']?.type === 'static' &&
+  computedStyle['stroke-linecap'].value === 'round' &&
+  computedStyle['stroke-linejoin']?.type === 'static' &&
+  computedStyle['stroke-linejoin'].value === 'round';
+
+/**
+ * @param {any} computedStyle
+ * @returns {{ isSafeToUseZ: boolean, isSafeToRemove: (isFirstDraw: boolean, safeIfNotFirstDraw: boolean) => boolean }}
+ */
+const createSafetyChecks = (computedStyle) => {
+  const maybeHasStroke = hasMaybeStroke(computedStyle);
+  const maybeHasLinecap = hasMaybeLinecap(computedStyle);
+  const isSafeToUseZ = maybeHasStroke
+    ? hasRoundLinecapAndJoin(computedStyle)
+    : true;
+  const isSafeToRemove = (
+    /** @type {boolean} */ isFirstDraw,
+    /** @type {boolean} */ safeIfNotFirstDraw,
+  ) => {
+    if (!maybeHasStroke) {
+      return true;
+    }
+    if (isFirstDraw) {
+      return !maybeHasLinecap;
+    } else {
+      return safeIfNotFirstDraw;
+    }
+  };
+  return { isSafeToUseZ, isSafeToRemove };
+};
+
+/**
+ * Run the conversion pipeline on a non-empty path and write it back.
+ *
+ * @param {import('../lib/types.js').XastElement} node
+ * @param {import('../lib/types.js').PathDataItem[]} pathData
+ * @param {InternalParams} newParams
+ * @param {boolean} utilizeAbsolute
+ * @param {{ isSafeToUseZ: boolean, isSafeToRemove: (isFirstDraw: boolean, safeIfNotFirstDraw: boolean) => boolean, hasMarkerMid: boolean }} flags
+ */
+const optimizePathNode = (
+  node,
+  pathData,
+  newParams,
+  utilizeAbsolute,
+  flags,
+) => {
+  let data = pathData;
+  const includesVertices = data.some(
+    (item) => item.command !== 'm' && item.command !== 'M',
+  );
+  convertToRelative(data);
+
+  data = filters(data, newParams, flags);
+
+  if (utilizeAbsolute) {
+    data = convertToMixed(data, newParams);
+  }
+
+  const hasMarker =
+    node.attributes['marker-start'] != null ||
+    node.attributes['marker-end'] != null;
+  const isMarkersOnlyPath =
+    hasMarker &&
+    includesVertices &&
+    data.every((item) => item.command === 'm' || item.command === 'M');
+
+  if (isMarkersOnlyPath) {
+    data.push({
+      command: 'z',
+      args: [],
+    });
+  }
+
+  // @ts-expect-error
+  js2path(node, data, newParams);
 };
 
 /**
