@@ -720,67 +720,31 @@ const a2c = (
   const rad = (Math.PI / 180) * (+angle || 0);
   /** @type {number[]} */
   let res = [];
-  /**
-   * @param {number} x
-   * @param {number} y
-   * @param {number} rad
-   * @returns {number}
-   */
-  const rotateX = (x, y, rad) => {
-    return x * Math.cos(rad) - y * Math.sin(rad);
-  };
-
-  /**
-   * @param {number} x
-   * @param {number} y
-   * @param {number} rad
-   * @returns {number}
-   */
-  const rotateY = (x, y, rad) => {
-    return x * Math.sin(rad) + y * Math.cos(rad);
-  };
-  if (!recursive) {
-    x1 = rotateX(x1, y1, -rad);
-    y1 = rotateY(x1, y1, -rad);
-    x2 = rotateX(x2, y2, -rad);
-    y2 = rotateY(x2, y2, -rad);
-    const x = (x1 - x2) / 2;
-    const y = (y1 - y2) / 2;
-    let h = (x * x) / (rx * rx) + (y * y) / (ry * ry);
-    if (h > 1) {
-      h = Math.sqrt(h);
-      rx = h * rx;
-      ry = h * ry;
-    }
-    const rx2 = rx * rx;
-    const ry2 = ry * ry;
-    const k =
-      (large_arc_flag == sweep_flag ? -1 : 1) *
-      Math.sqrt(
-        Math.abs(
-          (rx2 * ry2 - rx2 * y * y - ry2 * x * x) / (rx2 * y * y + ry2 * x * x),
-        ),
-      );
-    var cx = (k * rx * y) / ry + (x1 + x2) / 2;
-    var cy = (k * -ry * x) / rx + (y1 + y2) / 2;
-    var f1 = Math.asin(Number(((y1 - cy) / ry).toFixed(9)));
-    var f2 = Math.asin(Number(((y2 - cy) / ry).toFixed(9)));
-
-    f1 = x1 < cx ? Math.PI - f1 : f1;
-    f2 = x2 < cx ? Math.PI - f2 : f2;
-    f1 < 0 && (f1 = Math.PI * 2 + f1);
-    f2 < 0 && (f2 = Math.PI * 2 + f2);
-    if (sweep_flag && f1 > f2) {
-      f1 = f1 - Math.PI * 2;
-    }
-    if (!sweep_flag && f2 > f1) {
-      f2 = f2 - Math.PI * 2;
-    }
-  } else {
+  /** @type {number} */
+  let f1;
+  /** @type {number} */
+  let f2;
+  /** @type {number} */
+  let cx;
+  /** @type {number} */
+  let cy;
+  if (recursive) {
     f1 = recursive[0];
     f2 = recursive[1];
     cx = recursive[2];
     cy = recursive[3];
+  } else {
+    ({ x1, y1, x2, y2, rx, ry, cx, cy, f1, f2 } = computeArcCenter(
+      x1,
+      y1,
+      rx,
+      ry,
+      rad,
+      large_arc_flag,
+      sweep_flag,
+      x2,
+      y2,
+    ));
   }
   let df = f2 - f1;
   if (Math.abs(df) > _120) {
@@ -816,14 +780,106 @@ const a2c = (
   if (recursive) {
     return m.concat(res);
   } else {
-    res = m.concat(res);
-    const newres = [];
-    for (let i = 0, n = res.length; i < n; i++) {
-      newres[i] =
-        i % 2
-          ? rotateY(res[i - 1], res[i], rad)
-          : rotateX(res[i], res[i + 1], rad);
-    }
-    return newres;
+    return rotateCurves(m.concat(res), rad);
   }
 };
+
+/**
+ * @param {number} x
+ * @param {number} y
+ * @param {number} rad
+ * @returns {number}
+ */
+function rotateX(x, y, rad) {
+  return x * Math.cos(rad) - y * Math.sin(rad);
+}
+
+/**
+ * @param {number} x
+ * @param {number} y
+ * @param {number} rad
+ * @returns {number}
+ */
+function rotateY(x, y, rad) {
+  return x * Math.sin(rad) + y * Math.cos(rad);
+}
+
+/**
+ * @param {number[]} res
+ * @param {number} rad
+ * @returns {number[]}
+ */
+function rotateCurves(res, rad) {
+  const newres = [];
+  for (let i = 0, n = res.length; i < n; i++) {
+    newres[i] =
+      i % 2
+        ? rotateY(res[i - 1], res[i], rad)
+        : rotateX(res[i], res[i + 1], rad);
+  }
+  return newres;
+}
+
+/**
+ * Computes the arc center and start/end angles (non-recursive step of a2c).
+ *
+ * @param {number} x1
+ * @param {number} y1
+ * @param {number} rx
+ * @param {number} ry
+ * @param {number} rad
+ * @param {number} large_arc_flag
+ * @param {number} sweep_flag
+ * @param {number} x2
+ * @param {number} y2
+ * @returns {{x1: number, y1: number, x2: number, y2: number, rx: number, ry: number, cx: number, cy: number, f1: number, f2: number}}
+ */
+function computeArcCenter(
+  x1,
+  y1,
+  rx,
+  ry,
+  rad,
+  large_arc_flag,
+  sweep_flag,
+  x2,
+  y2,
+) {
+  x1 = rotateX(x1, y1, -rad);
+  y1 = rotateY(x1, y1, -rad);
+  x2 = rotateX(x2, y2, -rad);
+  y2 = rotateY(x2, y2, -rad);
+  const x = (x1 - x2) / 2;
+  const y = (y1 - y2) / 2;
+  let h = (x * x) / (rx * rx) + (y * y) / (ry * ry);
+  if (h > 1) {
+    h = Math.sqrt(h);
+    rx = h * rx;
+    ry = h * ry;
+  }
+  const rx2 = rx * rx;
+  const ry2 = ry * ry;
+  const k =
+    (large_arc_flag == sweep_flag ? -1 : 1) *
+    Math.sqrt(
+      Math.abs(
+        (rx2 * ry2 - rx2 * y * y - ry2 * x * x) / (rx2 * y * y + ry2 * x * x),
+      ),
+    );
+  const cx = (k * rx * y) / ry + (x1 + x2) / 2;
+  const cy = (k * -ry * x) / rx + (y1 + y2) / 2;
+  let f1 = Math.asin(Number(((y1 - cy) / ry).toFixed(9)));
+  let f2 = Math.asin(Number(((y2 - cy) / ry).toFixed(9)));
+
+  f1 = x1 < cx ? Math.PI - f1 : f1;
+  f2 = x2 < cx ? Math.PI - f2 : f2;
+  f1 < 0 && (f1 = Math.PI * 2 + f1);
+  f2 < 0 && (f2 = Math.PI * 2 + f2);
+  if (sweep_flag && f1 > f2) {
+    f1 = f1 - Math.PI * 2;
+  }
+  if (!sweep_flag && f2 > f1) {
+    f2 = f2 - Math.PI * 2;
+  }
+  return { x1, y1, x2, y2, rx, ry, cx, cy, f1, f2 };
+}
