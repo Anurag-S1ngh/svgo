@@ -2,6 +2,38 @@ export const name = 'removeUnusedNS';
 export const description = 'removes unused namespaces declaration';
 
 /**
+ * @param {import('../lib/types.js').XastElement} node
+ * @param {Set<string>} unusedNamespaces
+ */
+const collectNamespaces = (node, unusedNamespaces) => {
+  for (const name of Object.keys(node.attributes)) {
+    if (name.startsWith('xmlns:')) {
+      const local = name.slice('xmlns:'.length);
+      unusedNamespaces.add(local);
+    }
+  }
+};
+
+/**
+ * @param {import('../lib/types.js').XastElement} node
+ * @param {Set<string>} unusedNamespaces
+ */
+const preserveUsedNamespaces = (node, unusedNamespaces) => {
+  // preserve namespace used in nested elements names
+  if (node.name.includes(':')) {
+    const [ns] = node.name.split(':');
+    unusedNamespaces.delete(ns);
+  }
+  // preserve namespace used in nested elements attributes
+  for (const name of Object.keys(node.attributes)) {
+    if (name.includes(':')) {
+      const [ns] = name.split(':');
+      unusedNamespaces.delete(ns);
+    }
+  }
+};
+
+/**
  * Remove unused namespaces declaration from svg element
  * which are not used in elements or attributes
  *
@@ -19,28 +51,10 @@ export const fn = () => {
         // collect all namespaces from svg element
         // (such as xmlns:xlink="http://www.w3.org/1999/xlink")
         if (node.name === 'svg' && parentNode.type === 'root') {
-          for (const name of Object.keys(node.attributes)) {
-            if (name.startsWith('xmlns:')) {
-              const local = name.slice('xmlns:'.length);
-              unusedNamespaces.add(local);
-            }
-          }
+          collectNamespaces(node, unusedNamespaces);
         }
         if (unusedNamespaces.size !== 0) {
-          // preserve namespace used in nested elements names
-          if (node.name.includes(':')) {
-            const [ns] = node.name.split(':');
-            if (unusedNamespaces.has(ns)) {
-              unusedNamespaces.delete(ns);
-            }
-          }
-          // preserve namespace used in nested elements attributes
-          for (const name of Object.keys(node.attributes)) {
-            if (name.includes(':')) {
-              const [ns] = name.split(':');
-              unusedNamespaces.delete(ns);
-            }
-          }
+          preserveUsedNamespaces(node, unusedNamespaces);
         }
       },
       exit: (node, parentNode) => {
