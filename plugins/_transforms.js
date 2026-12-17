@@ -349,6 +349,7 @@ const isIdentityTransform = (t) => {
  * @returns {TransformItem[]}
  */
 const optimize = (roundedTransforms, rawTransforms) => {
+  /** @type {TransformItem[]} */
   const optimizedTransforms = [];
 
   for (let index = 0; index < roundedTransforms.length; index++) {
@@ -358,88 +359,145 @@ const optimize = (roundedTransforms, rawTransforms) => {
     if (isIdentityTransform(roundedTransform)) {
       continue;
     }
-    const data = roundedTransform.data;
-    switch (roundedTransform.name) {
-      case 'rotate':
-        switch (data[0]) {
-          case 180:
-          case -180:
-            {
-              // If the next element is a scale, invert it, and don't add the rotate to the optimized array.
-              const next = roundedTransforms[index + 1];
-              if (next && next.name === 'scale') {
-                optimizedTransforms.push(
-                  createScaleTransform(next.data.map((v) => -v)),
-                );
-                index++;
-              } else {
-                // Otherwise replace the rotate with a scale(-1).
-                optimizedTransforms.push({
-                  name: 'scale',
-                  data: [-1],
-                });
-              }
-            }
-            continue;
-        }
-        optimizedTransforms.push({
-          name: 'rotate',
-          data: data.slice(0, data[1] || data[2] ? 3 : 1),
-        });
-        break;
-
-      case 'scale':
-        optimizedTransforms.push(createScaleTransform(data));
-        break;
-
-      case 'skewX':
-      case 'skewY':
-        optimizedTransforms.push({
-          name: roundedTransform.name,
-          data: [data[0]],
-        });
-        break;
-
-      case 'translate':
-        {
-          // If the next item is a rotate(a,0,0), merge the translate and rotate.
-          // If the rotation angle is +/-180, assume it will be optimized out, and don't do the merge.
-          const next = roundedTransforms[index + 1];
-          if (
-            next &&
-            next.name === 'rotate' &&
-            next.data[0] !== 180 &&
-            next.data[0] !== -180 &&
-            next.data[0] !== 0 &&
-            next.data[1] === 0 &&
-            next.data[2] === 0
-          ) {
-            // Use the un-rounded data to do the merge.
-            const data = rawTransforms[index].data;
-            optimizedTransforms.push(
-              mergeTranslateAndRotate(
-                data[0],
-                data[1],
-                rawTransforms[index + 1].data[0],
-              ),
-            );
-            // Skip over the rotate.
-            index++;
-            continue;
-          }
-        }
-        optimizedTransforms.push({
-          name: 'translate',
-          data: data.slice(0, data[1] ? 2 : 1),
-        });
-        break;
-    }
+    // Some transforms consume the following one as well.
+    index += optimizeTransformAt(
+      roundedTransforms,
+      rawTransforms,
+      index,
+      optimizedTransforms,
+    );
   }
 
   // If everything was optimized out, return identity transform scale(1).
   return optimizedTransforms.length
     ? optimizedTransforms
     : [{ name: 'scale', data: [1] }];
+};
+
+/**
+ * Optimize the non-identity transform at `index`, pushing the result.
+ * @param {ReadonlyArray<TransformItem>} roundedTransforms
+ * @param {ReadonlyArray<TransformItem>} rawTransforms
+ * @param {number} index
+ * @param {TransformItem[]} optimizedTransforms
+ * @returns {number} number of following transforms consumed
+ */
+const optimizeTransformAt = (
+  roundedTransforms,
+  rawTransforms,
+  index,
+  optimizedTransforms,
+) => {
+  const roundedTransform = roundedTransforms[index];
+  const data = roundedTransform.data;
+  switch (roundedTransform.name) {
+    case 'rotate':
+      return optimizeRotate(
+        roundedTransforms[index + 1],
+        data,
+        optimizedTransforms,
+      );
+
+    case 'scale':
+      optimizedTransforms.push(createScaleTransform(data));
+      return 0;
+
+    case 'skewX':
+    case 'skewY':
+      optimizedTransforms.push({
+        name: roundedTransform.name,
+        data: [data[0]],
+      });
+      return 0;
+
+    case 'translate':
+      return optimizeTranslate(
+        roundedTransforms[index + 1],
+        data,
+        rawTransforms,
+        index,
+        optimizedTransforms,
+      );
+  }
+  return 0;
+};
+
+/**
+ * @param {TransformItem|undefined} next
+ * @param {ReadonlyArray<number>} data
+ * @param {TransformItem[]} optimizedTransforms
+ * @returns {number} number of following transforms consumed
+ */
+const optimizeRotate = (next, data, optimizedTransforms) => {
+  if (data[0] === 180 || data[0] === -180) {
+    // If the next element is a scale, invert it, and don't add the rotate to the optimized array.
+    if (next && next.name === 'scale') {
+      optimizedTransforms.push(createScaleTransform(next.data.map((v) => -v)));
+      return 1;
+    }
+    // Otherwise replace the rotate with a scale(-1).
+    optimizedTransforms.push({
+      name: 'scale',
+      data: [-1],
+    });
+    return 0;
+  }
+  optimizedTransforms.push({
+    name: 'rotate',
+    data: data.slice(0, data[1] || data[2] ? 3 : 1),
+  });
+  return 0;
+};
+
+/**
+ * Whether a translate followed by `next` should be merged into one rotate.
+ * If the rotation angle is +/-180, assume it will be optimized out, and don't do the merge.
+ * @param {TransformItem|undefined} next
+ * @returns {boolean}
+ */
+const isMergeableRotate = (next) =>
+  !!next &&
+  next.name === 'rotate' &&
+  next.data[0] !== 180 &&
+  next.data[0] !== -180 &&
+  next.data[0] !== 0 &&
+  next.data[1] === 0 &&
+  next.data[2] === 0;
+
+/**
+ * @param {TransformItem|undefined} next
+ * @param {ReadonlyArray<number>} data
+ * @param {ReadonlyArray<TransformItem>} rawTransforms
+ * @param {number} index
+ * @param {TransformItem[]} optimizedTransforms
+ * @returns {number} number of following transforms consumed
+ */
+const optimizeTranslate = (
+  next,
+  data,
+  rawTransforms,
+  index,
+  optimizedTransforms,
+) => {
+  // If the next item is a rotate(a,0,0), merge the translate and rotate.
+  if (isMergeableRotate(next)) {
+    // Use the un-rounded data to do the merge.
+    const rawData = rawTransforms[index].data;
+    optimizedTransforms.push(
+      mergeTranslateAndRotate(
+        rawData[0],
+        rawData[1],
+        rawTransforms[index + 1].data[0],
+      ),
+    );
+    // Skip over the rotate.
+    return 1;
+  }
+  optimizedTransforms.push({
+    name: 'translate',
+    data: data.slice(0, data[1] ? 2 : 1),
+  });
+  return 0;
 };
 
 /**
