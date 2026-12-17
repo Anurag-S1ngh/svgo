@@ -55,6 +55,42 @@ let arcThreshold;
 let arcTolerance;
 
 /**
+ * Set the module-level precision state for the current path.
+ *
+ * @param {number | false} floatPrecision
+ * @param {MakeArcs | undefined} makeArcs
+ */
+const initPrecisionState = (floatPrecision, makeArcs) => {
+  precision = floatPrecision;
+  error =
+    precision !== false ? +Math.pow(0.1, precision).toFixed(precision) : 1e-2;
+  roundData =
+    precision && precision > 0 && precision < 20 ? strongRound : round;
+  if (makeArcs) {
+    arcThreshold = makeArcs.threshold;
+    arcTolerance = makeArcs.tolerance;
+  }
+};
+
+/**
+ * @param {any} computedStyle
+ * @returns {boolean}
+ */
+const hasMaybeStroke = (computedStyle) =>
+  computedStyle.stroke &&
+  (computedStyle.stroke.type === 'dynamic' ||
+    computedStyle.stroke.value !== 'none');
+
+/**
+ * @param {any} computedStyle
+ * @returns {boolean}
+ */
+const hasMaybeLinecap = (computedStyle) =>
+  computedStyle['stroke-linecap'] &&
+  (computedStyle['stroke-linecap'].type === 'dynamic' ||
+    computedStyle['stroke-linecap'].value !== 'butt');
+
+/**
  * Convert absolute Path to relative,
  * collapse repeated instructions,
  * detect and convert Lineto shorthands,
@@ -135,46 +171,10 @@ export const fn = (root, params) => {
       enter: (node) => {
         if (pathElems.has(node.name) && node.attributes.d != null) {
           const computedStyle = computeStyle(stylesheet, node);
-          precision = floatPrecision;
-          error =
-            precision !== false
-              ? +Math.pow(0.1, precision).toFixed(precision)
-              : 1e-2;
-          roundData =
-            precision && precision > 0 && precision < 20 ? strongRound : round;
-          if (makeArcs) {
-            arcThreshold = makeArcs.threshold;
-            arcTolerance = makeArcs.tolerance;
-          }
+          initPrecisionState(floatPrecision, makeArcs);
           const hasMarkerMid = computedStyle['marker-mid'] != null;
-
-          const maybeHasStroke =
-            computedStyle.stroke &&
-            (computedStyle.stroke.type === 'dynamic' ||
-              computedStyle.stroke.value !== 'none');
-          const maybeHasLinecap =
-            computedStyle['stroke-linecap'] &&
-            (computedStyle['stroke-linecap'].type === 'dynamic' ||
-              computedStyle['stroke-linecap'].value !== 'butt');
-          const isSafeToUseZ = maybeHasStroke
-            ? computedStyle['stroke-linecap']?.type === 'static' &&
-              computedStyle['stroke-linecap'].value === 'round' &&
-              computedStyle['stroke-linejoin']?.type === 'static' &&
-              computedStyle['stroke-linejoin'].value === 'round'
-            : true;
-          const isSafeToRemove = (
-            /** @type {boolean} */ isFirstDraw,
-            /** @type {boolean} */ safeIfNotFirstDraw,
-          ) => {
-            if (!maybeHasStroke) {
-              return true;
-            }
-            if (isFirstDraw) {
-              return !maybeHasLinecap;
-            } else {
-              return safeIfNotFirstDraw;
-            }
-          };
+          const { isSafeToUseZ, isSafeToRemove } =
+            createSafetyChecks(computedStyle);
 
           let data = path2js(node);
 
@@ -1358,3 +1358,41 @@ function data2Path(params, pathData) {
     return pathString + item.command + strData;
   }, '');
 }
+
+/**
+ * Whether linecap and linejoin are both statically round.
+ *
+ * @param {any} computedStyle
+ * @returns {boolean}
+ */
+const hasRoundLinecapAndJoin = (computedStyle) =>
+  computedStyle['stroke-linecap']?.type === 'static' &&
+  computedStyle['stroke-linecap'].value === 'round' &&
+  computedStyle['stroke-linejoin']?.type === 'static' &&
+  computedStyle['stroke-linejoin'].value === 'round';
+
+/**
+ * @param {any} computedStyle
+ * @returns {{ isSafeToUseZ: boolean, isSafeToRemove: (isFirstDraw: boolean, safeIfNotFirstDraw: boolean) => boolean }}
+ */
+const createSafetyChecks = (computedStyle) => {
+  const maybeHasStroke = hasMaybeStroke(computedStyle);
+  const maybeHasLinecap = hasMaybeLinecap(computedStyle);
+  const isSafeToUseZ = maybeHasStroke
+    ? hasRoundLinecapAndJoin(computedStyle)
+    : true;
+  const isSafeToRemove = (
+    /** @type {boolean} */ isFirstDraw,
+    /** @type {boolean} */ safeIfNotFirstDraw,
+  ) => {
+    if (!maybeHasStroke) {
+      return true;
+    }
+    if (isFirstDraw) {
+      return !maybeHasLinecap;
+    } else {
+      return safeIfNotFirstDraw;
+    }
+  };
+  return { isSafeToUseZ, isSafeToRemove };
+};
