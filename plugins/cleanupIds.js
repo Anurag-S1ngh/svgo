@@ -122,6 +122,53 @@ const getIdString = (arr) => {
 };
 
 /**
+ * Generate the next minified ID that is neither preserved nor clashes with an
+ * ID that is referenced but not defined.
+ *
+ * @param {?number[]} currentId
+ * @param {(id: string) => boolean} isIdPreserved
+ * @param {Map<string, unknown>} referencesById
+ * @param {Map<string, unknown>} nodeById
+ * @returns {number[]}
+ */
+const nextFreeId = (currentId, isIdPreserved, referencesById, nodeById) => {
+  /** @type {?string} */
+  let currentIdString;
+  do {
+    currentId = generateId(currentId);
+    currentIdString = getIdString(currentId);
+  } while (
+    isIdPreserved(currentIdString) ||
+    (referencesById.has(currentIdString) &&
+      nodeById.get(currentIdString) == null)
+  );
+  return currentId;
+};
+
+/**
+ * Replace an ID with a new one in all attributes referencing it.
+ *
+ * @param {string} id
+ * @param {string} newId
+ * @param {{element: import('../lib/types.js').XastElement, name: string }[]} refs
+ * @returns {void}
+ */
+const replaceReferences = (id, newId, refs) => {
+  for (const { element, name } of refs) {
+    const value = element.attributes[name];
+    if (value.includes('#')) {
+      // replace id in href and url()
+      element.attributes[name] = value
+        .replace(`#${encodeURI(id)}`, `#${newId}`)
+        .replace(`#${id}`, `#${newId}`);
+    } else {
+      // replace id in begin attribute
+      element.attributes[name] = value.replace(`${id}.`, `${newId}.`);
+    }
+  }
+};
+
+/**
  * Remove unused and minify used IDs (only if there are no `<style>` or
  * `<script>` nodes).
  *
@@ -219,39 +266,23 @@ export const fn = (_root, params) => {
         let currentId = null;
         for (const [id, refs] of referencesById) {
           const node = nodeById.get(id);
-          if (node != null) {
-            // replace referenced IDs with the minified ones
-            if (minify && isIdPreserved(id) === false) {
-              /** @type {?string} */
-              let currentIdString;
-              do {
-                currentId = generateId(currentId);
-                currentIdString = getIdString(currentId);
-              } while (
-                isIdPreserved(currentIdString) ||
-                (referencesById.has(currentIdString) &&
-                  nodeById.get(currentIdString) == null)
-              );
-              node.attributes.id = currentIdString;
-              for (const { element, name } of refs) {
-                const value = element.attributes[name];
-                if (value.includes('#')) {
-                  // replace id in href and url()
-                  element.attributes[name] = value
-                    .replace(`#${encodeURI(id)}`, `#${currentIdString}`)
-                    .replace(`#${id}`, `#${currentIdString}`);
-                } else {
-                  // replace id in begin attribute
-                  element.attributes[name] = value.replace(
-                    `${id}.`,
-                    `${currentIdString}.`,
-                  );
-                }
-              }
-            }
-            // keep referenced node
-            nodeById.delete(id);
+          if (node == null) {
+            continue;
           }
+          // replace referenced IDs with the minified ones
+          if (minify && isIdPreserved(id) === false) {
+            currentId = nextFreeId(
+              currentId,
+              isIdPreserved,
+              referencesById,
+              nodeById,
+            );
+            const currentIdString = getIdString(currentId);
+            node.attributes.id = currentIdString;
+            replaceReferences(id, currentIdString, refs);
+          }
+          // keep referenced node
+          nodeById.delete(id);
         }
         // remove non-referenced IDs attributes from elements
         if (remove) {
