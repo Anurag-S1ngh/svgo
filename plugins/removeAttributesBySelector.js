@@ -97,10 +97,7 @@ Without either, the plugin is a noop.`;
  * @since 1.2.0
  */
 export const fn = (root, params) => {
-  if (
-    !Array.isArray(params.selectors) &&
-    (!params.selector || !params.attributes)
-  ) {
+  if (isMissingParams(params)) {
     console.warn(ENOATTRS);
     return null;
   }
@@ -112,15 +109,34 @@ export const fn = (root, params) => {
     const nodes = querySelectorAll(root, selector);
     for (const node of nodes) {
       if (node.type === 'element') {
-        if (Array.isArray(attributes)) {
-          for (const name of attributes) {
-            delete node.attributes[name];
-          }
-        } else {
-          delete node.attributes[attributes];
-        }
+        deleteAttributes(node, attributes);
       }
     }
   }
   return {};
 };
+
+/**
+ * @param {any} params
+ * @returns {boolean}
+ */
+function isMissingParams(params) {
+  if (Array.isArray(params.selectors)) {
+    return false;
+  }
+  return !params.selector || !params.attributes;
+}
+
+/**
+ * @param {any} node
+ * @param {any} attributes
+ */
+function deleteAttributes(node, attributes) {
+  if (!Array.isArray(attributes)) {
+    delete node.attributes[attributes];
+    return;
+  }
+  for (const name of attributes) {
+    delete node.attributes[name];
+  }
+}
