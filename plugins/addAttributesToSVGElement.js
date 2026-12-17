@@ -47,6 +47,43 @@ plugins: [
 `;
 
 /**
+ * @param {import('../lib/types.js').XastElement} node
+ * @param {string} attribute
+ */
+const addNamedAttribute = (node, attribute) => {
+  if (node.attributes[attribute] == null) {
+    // @ts-expect-error disallow explicit nullable attribute value
+    node.attributes[attribute] = undefined;
+  }
+};
+
+/**
+ * @param {import('../lib/types.js').XastElement} node
+ * @param {Record<string, null | string>} attribute
+ */
+const addAttributeMap = (node, attribute) => {
+  for (const key of Object.keys(attribute)) {
+    if (node.attributes[key] == null) {
+      // @ts-expect-error disallow explicit nullable attribute value
+      node.attributes[key] = attribute[key];
+    }
+  }
+};
+
+/**
+ * @param {import('../lib/types.js').XastElement} node
+ * @param {string | Record<string, null | string> | undefined} attribute
+ */
+const addAttribute = (node, attribute) => {
+  if (typeof attribute === 'string') {
+    addNamedAttribute(node, attribute);
+  }
+  if (typeof attribute === 'object') {
+    addAttributeMap(node, attribute);
+  }
+};
+
+/**
  * Add attributes to an outer <svg> element.
  *
  * @author April Arcus
@@ -65,20 +102,7 @@ export const fn = (root, params) => {
       enter: (node, parentNode) => {
         if (node.name === 'svg' && parentNode.type === 'root') {
           for (const attribute of attributes) {
-            if (typeof attribute === 'string') {
-              if (node.attributes[attribute] == null) {
-                // @ts-expect-error disallow explicit nullable attribute value
-                node.attributes[attribute] = undefined;
-              }
-            }
-            if (typeof attribute === 'object') {
-              for (const key of Object.keys(attribute)) {
-                if (node.attributes[key] == null) {
-                  // @ts-expect-error disallow explicit nullable attribute value
-                  node.attributes[key] = attribute[key];
-                }
-              }
-            }
+            addAttribute(node, attribute);
           }
         }
       },
