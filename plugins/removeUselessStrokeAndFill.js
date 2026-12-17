@@ -15,6 +15,95 @@ export const name = 'removeUselessStrokeAndFill';
 export const description = 'removes useless stroke and fill attributes';
 
 /**
+ * @param {any} prop computed style value
+ * @param {string} value
+ * @returns {boolean}
+ */
+const isStaticValue = (prop, value) =>
+  prop != null && prop.type === 'static' && prop.value === value;
+
+/**
+ * @param {any} stroke
+ * @param {any} strokeOpacity
+ * @param {any} strokeWidth
+ * @returns {boolean}
+ */
+const isStrokeUseless = (stroke, strokeOpacity, strokeWidth) => {
+  if (stroke == null) {
+    return true;
+  }
+  if (stroke.type === 'static' && stroke.value == 'none') {
+    return true;
+  }
+  return isStaticValue(strokeOpacity, '0') || isStaticValue(strokeWidth, '0');
+};
+
+/**
+ * @param {import('../lib/types.js').XastElement} node
+ * @param {any} strokeWidth
+ * @param {any} markerEnd
+ * @param {any} parentStroke
+ * @returns {void}
+ */
+const removeStrokeAttributes = (node, strokeWidth, markerEnd, parentStroke) => {
+  // stroke-width may affect the size of marker-end
+  // marker is not visible when stroke-width is 0
+  if (!isStaticValue(strokeWidth, '0') && markerEnd != null) {
+    return;
+  }
+  for (const name of Object.keys(node.attributes)) {
+    if (name.startsWith('stroke')) {
+      delete node.attributes[name];
+    }
+  }
+  // set explicit none to not inherit from parent
+  if (
+    parentStroke != null &&
+    parentStroke.type === 'static' &&
+    parentStroke.value !== 'none'
+  ) {
+    node.attributes.stroke = 'none';
+  }
+};
+
+/**
+ * @param {any} fill
+ * @param {any} fillOpacity
+ * @returns {boolean}
+ */
+const isFillUseless = (fill, fillOpacity) =>
+  isStaticValue(fill, 'none') || isStaticValue(fillOpacity, '0');
+
+/**
+ * @param {import('../lib/types.js').XastElement} node
+ * @param {any} fill
+ * @returns {void}
+ */
+const removeFillAttributes = (node, fill) => {
+  for (const name of Object.keys(node.attributes)) {
+    if (name.startsWith('fill-')) {
+      delete node.attributes[name];
+    }
+  }
+  if (fill == null || (fill.type === 'static' && fill.value !== 'none')) {
+    node.attributes.fill = 'none';
+  }
+};
+
+/**
+ * @param {import('../lib/types.js').XastElement} node
+ * @param {any} stroke
+ * @param {any} fill
+ * @returns {boolean}
+ */
+const isNoneStrokeAndFill = (node, stroke, fill) => {
+  const strokeIsNone = stroke == null || node.attributes.stroke === 'none';
+  const fillIsNone =
+    isStaticValue(fill, 'none') || node.attributes.fill === 'none';
+  return strokeIsNone && fillIsNone;
+};
+
+/**
  * Remove useless stroke and fill attrs.
  *
  * @author Kir Belevich
@@ -71,74 +160,20 @@ export const fn = (root, params) => {
           computedParentStyle == null ? null : computedParentStyle.stroke;
 
         // remove stroke*
-        if (removeStroke) {
-          if (
-            stroke == null ||
-            (stroke.type === 'static' && stroke.value == 'none') ||
-            (strokeOpacity != null &&
-              strokeOpacity.type === 'static' &&
-              strokeOpacity.value === '0') ||
-            (strokeWidth != null &&
-              strokeWidth.type === 'static' &&
-              strokeWidth.value === '0')
-          ) {
-            // stroke-width may affect the size of marker-end
-            // marker is not visible when stroke-width is 0
-            if (
-              (strokeWidth != null &&
-                strokeWidth.type === 'static' &&
-                strokeWidth.value === '0') ||
-              markerEnd == null
-            ) {
-              for (const name of Object.keys(node.attributes)) {
-                if (name.startsWith('stroke')) {
-                  delete node.attributes[name];
-                }
-              }
-              // set explicit none to not inherit from parent
-              if (
-                parentStroke != null &&
-                parentStroke.type === 'static' &&
-                parentStroke.value !== 'none'
-              ) {
-                node.attributes.stroke = 'none';
-              }
-            }
-          }
+        if (
+          removeStroke &&
+          isStrokeUseless(stroke, strokeOpacity, strokeWidth)
+        ) {
+          removeStrokeAttributes(node, strokeWidth, markerEnd, parentStroke);
         }
 
         // remove fill*
-        if (removeFill) {
-          if (
-            (fill != null && fill.type === 'static' && fill.value === 'none') ||
-            (fillOpacity != null &&
-              fillOpacity.type === 'static' &&
-              fillOpacity.value === '0')
-          ) {
-            for (const name of Object.keys(node.attributes)) {
-              if (name.startsWith('fill-')) {
-                delete node.attributes[name];
-              }
-            }
-            if (
-              fill == null ||
-              (fill.type === 'static' && fill.value !== 'none')
-            ) {
-              node.attributes.fill = 'none';
-            }
-          }
+        if (removeFill && isFillUseless(fill, fillOpacity)) {
+          removeFillAttributes(node, fill);
         }
 
-        if (removeNone) {
-          if (
-            (stroke == null || node.attributes.stroke === 'none') &&
-            ((fill != null &&
-              fill.type === 'static' &&
-              fill.value === 'none') ||
-              node.attributes.fill === 'none')
-          ) {
-            detachNodeFromParent(node, parentNode);
-          }
+        if (removeNone && isNoneStrokeAndFill(node, stroke, fill)) {
+          detachNodeFromParent(node, parentNode);
         }
       },
     },
