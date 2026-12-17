@@ -21,7 +21,7 @@ import { parsePathData, stringifyPathData } from '../lib/path.js';
  */
 
 /** @type {[number, number]} */
-let prevCtrlPoint;
+let prevCtrlPoint = [0, 0];
 
 /**
  * Convert path string to JS representation.
@@ -430,183 +430,261 @@ function gatherPoints(pathData) {
   /** @type {Points} */
   const points = { list: [], minX: 0, minY: 0, maxX: 0, maxY: 0 };
 
-  /**
-   * Writes data about the extreme points on each axle.
-   *
-   * @param {Point} path
-   * @param {number[]} point
-   */
-  const addPoint = (path, point) => {
-    if (!path.list.length || point[1] > path.list[path.maxY][1]) {
-      path.maxY = path.list.length;
-      points.maxY = points.list.length
-        ? Math.max(point[1], points.maxY)
-        : point[1];
-    }
-    if (!path.list.length || point[0] > path.list[path.maxX][0]) {
-      path.maxX = path.list.length;
-      points.maxX = points.list.length
-        ? Math.max(point[0], points.maxX)
-        : point[0];
-    }
-    if (!path.list.length || point[1] < path.list[path.minY][1]) {
-      path.minY = path.list.length;
-      points.minY = points.list.length
-        ? Math.min(point[1], points.minY)
-        : point[1];
-    }
-    if (!path.list.length || point[0] < path.list[path.minX][0]) {
-      path.minX = path.list.length;
-      points.minX = points.list.length
-        ? Math.min(point[0], points.minX)
-        : point[0];
-    }
-    path.list.push(point);
-  };
-
   for (let i = 0; i < pathData.length; i += 1) {
     const pathDataItem = pathData[i];
-    let subPath =
-      points.list.length === 0
-        ? { list: [], minX: 0, minY: 0, maxX: 0, maxY: 0 }
-        : points.list[points.list.length - 1];
+    let subPath = currentSubPath(points);
     const prev = i === 0 ? null : pathData[i - 1];
-    let basePoint =
-      subPath.list.length === 0 ? null : subPath.list[subPath.list.length - 1];
+    const basePoint = lastPointOf(subPath);
     const data = pathDataItem.args;
-    let ctrlPoint = basePoint;
-
-    // TODO fix null hack
-    /**
-     * @param {number} n
-     * @param {number} i
-     * @returns {number}
-     */
-    const toAbsolute = (n, i) => n + (basePoint == null ? 0 : basePoint[i % 2]);
 
     switch (pathDataItem.command) {
       case 'M':
-        subPath = { list: [], minX: 0, minY: 0, maxX: 0, maxY: 0 };
+        subPath = createSubPath();
         points.list.push(subPath);
         break;
 
       case 'H':
         if (basePoint != null) {
-          addPoint(subPath, [data[0], basePoint[1]]);
+          addPoint(points, subPath, [data[0], basePoint[1]]);
         }
         break;
 
       case 'V':
         if (basePoint != null) {
-          addPoint(subPath, [basePoint[0], data[0]]);
+          addPoint(points, subPath, [basePoint[0], data[0]]);
         }
         break;
 
       case 'Q':
-        addPoint(subPath, data.slice(0, 2));
+        addPoint(points, subPath, data.slice(0, 2));
         prevCtrlPoint = [data[2] - data[0], data[3] - data[1]]; // Save control point for shorthand
         break;
 
       case 'T':
-        if (
-          basePoint != null &&
-          prev != null &&
-          (prev.command == 'Q' || prev.command == 'T')
-        ) {
-          ctrlPoint = [
-            basePoint[0] + prevCtrlPoint[0],
-            basePoint[1] + prevCtrlPoint[1],
-          ];
-          addPoint(subPath, ctrlPoint);
-          prevCtrlPoint = [data[0] - ctrlPoint[0], data[1] - ctrlPoint[1]];
-        }
+        addSmoothQuadraticPoints(points, subPath, basePoint, prev, data);
         break;
 
       case 'C':
-        if (basePoint != null) {
-          // Approximate cubic Bezier curve with middle points between control points
-          addPoint(subPath, [
-            0.5 * (basePoint[0] + data[0]),
-            0.5 * (basePoint[1] + data[1]),
-          ]);
-        }
-        addPoint(subPath, [
-          0.5 * (data[0] + data[2]),
-          0.5 * (data[1] + data[3]),
-        ]);
-        addPoint(subPath, [
-          0.5 * (data[2] + data[4]),
-          0.5 * (data[3] + data[5]),
-        ]);
-        prevCtrlPoint = [data[4] - data[2], data[5] - data[3]]; // Save control point for shorthand
+        addCubicPoints(points, subPath, basePoint, data);
         break;
 
       case 'S':
-        if (
-          basePoint != null &&
-          prev != null &&
-          (prev.command == 'C' || prev.command == 'S')
-        ) {
-          addPoint(subPath, [
-            basePoint[0] + 0.5 * prevCtrlPoint[0],
-            basePoint[1] + 0.5 * prevCtrlPoint[1],
-          ]);
-          ctrlPoint = [
-            basePoint[0] + prevCtrlPoint[0],
-            basePoint[1] + prevCtrlPoint[1],
-          ];
-        }
-        if (ctrlPoint != null) {
-          addPoint(subPath, [
-            0.5 * (ctrlPoint[0] + data[0]),
-            0.5 * (ctrlPoint[1] + data[1]),
-          ]);
-        }
-        addPoint(subPath, [
-          0.5 * (data[0] + data[2]),
-          0.5 * (data[1] + data[3]),
-        ]);
-        prevCtrlPoint = [data[2] - data[0], data[3] - data[1]];
+        addSmoothCubicPoints(points, subPath, basePoint, prev, data);
         break;
 
       case 'A':
-        if (basePoint != null) {
-          // Convert the arc to Bézier curves and use the same approximation
-          // @ts-expect-error no idea what's going on here
-          const curves = a2c.apply(0, basePoint.concat(data));
-          for (
-            var cData;
-            (cData = curves.splice(0, 6).map(toAbsolute)).length;
-          ) {
-            if (basePoint != null) {
-              addPoint(subPath, [
-                0.5 * (basePoint[0] + cData[0]),
-                0.5 * (basePoint[1] + cData[1]),
-              ]);
-            }
-            addPoint(subPath, [
-              0.5 * (cData[0] + cData[2]),
-              0.5 * (cData[1] + cData[3]),
-            ]);
-            addPoint(subPath, [
-              0.5 * (cData[2] + cData[4]),
-              0.5 * (cData[3] + cData[5]),
-            ]);
-            if (curves.length) {
-              addPoint(subPath, (basePoint = cData.slice(-2)));
-            }
-          }
-        }
+        addArcPoints(points, subPath, basePoint, data);
         break;
     }
 
     // Save final command coordinates
     if (data.length >= 2) {
-      addPoint(subPath, data.slice(-2));
+      addPoint(points, subPath, data.slice(-2));
     }
   }
 
   return points;
+}
+
+/**
+ * @returns {Point}
+ */
+function createSubPath() {
+  return { list: [], minX: 0, minY: 0, maxX: 0, maxY: 0 };
+}
+
+/**
+ * @param {Points} points
+ * @returns {Point}
+ */
+function currentSubPath(points) {
+  return points.list.length === 0
+    ? createSubPath()
+    : points.list[points.list.length - 1];
+}
+
+/**
+ * @param {Point} subPath
+ * @returns {number[] | null}
+ */
+function lastPointOf(subPath) {
+  return subPath.list.length === 0
+    ? null
+    : subPath.list[subPath.list.length - 1];
+}
+
+/**
+ * @param {import('../lib/types.js').PathDataItem | null} prev
+ * @param {string} first
+ * @param {string} second
+ * @returns {boolean}
+ */
+function isPrevCommand(prev, first, second) {
+  return prev != null && (prev.command == first || prev.command == second);
+}
+
+/**
+ * @param {number} x1
+ * @param {number} y1
+ * @param {number} x2
+ * @param {number} y2
+ * @returns {number[]}
+ */
+function midPoint(x1, y1, x2, y2) {
+  return [0.5 * (x1 + x2), 0.5 * (y1 + y2)];
+}
+
+/**
+ * @param {Points} points
+ * @param {number} value
+ * @param {number} current
+ * @returns {number}
+ */
+function mergeMax(points, value, current) {
+  return points.list.length ? Math.max(value, current) : value;
+}
+
+/**
+ * @param {Points} points
+ * @param {number} value
+ * @param {number} current
+ * @returns {number}
+ */
+function mergeMin(points, value, current) {
+  return points.list.length ? Math.min(value, current) : value;
+}
+
+/**
+ * Writes data about the extreme points on each axle.
+ *
+ * @param {Points} points
+ * @param {Point} path
+ * @param {number[]} point
+ */
+function addPoint(points, path, point) {
+  if (!path.list.length || point[1] > path.list[path.maxY][1]) {
+    path.maxY = path.list.length;
+    points.maxY = mergeMax(points, point[1], points.maxY);
+  }
+  if (!path.list.length || point[0] > path.list[path.maxX][0]) {
+    path.maxX = path.list.length;
+    points.maxX = mergeMax(points, point[0], points.maxX);
+  }
+  if (!path.list.length || point[1] < path.list[path.minY][1]) {
+    path.minY = path.list.length;
+    points.minY = mergeMin(points, point[1], points.minY);
+  }
+  if (!path.list.length || point[0] < path.list[path.minX][0]) {
+    path.minX = path.list.length;
+    points.minX = mergeMin(points, point[0], points.minX);
+  }
+  path.list.push(point);
+}
+
+/**
+ * @param {Points} points
+ * @param {Point} subPath
+ * @param {number[] | null} basePoint
+ * @param {import('../lib/types.js').PathDataItem | null} prev
+ * @param {ReadonlyArray<number>} data
+ */
+function addSmoothQuadraticPoints(points, subPath, basePoint, prev, data) {
+  if (basePoint == null || !isPrevCommand(prev, 'Q', 'T')) {
+    return;
+  }
+  const ctrlPoint = [
+    basePoint[0] + prevCtrlPoint[0],
+    basePoint[1] + prevCtrlPoint[1],
+  ];
+  addPoint(points, subPath, ctrlPoint);
+  prevCtrlPoint = [data[0] - ctrlPoint[0], data[1] - ctrlPoint[1]];
+}
+
+/**
+ * @param {Points} points
+ * @param {Point} subPath
+ * @param {number[] | null} basePoint
+ * @param {ReadonlyArray<number>} data
+ */
+function addCubicPoints(points, subPath, basePoint, data) {
+  if (basePoint != null) {
+    // Approximate cubic Bezier curve with middle points between control points
+    addPoint(
+      points,
+      subPath,
+      midPoint(basePoint[0], basePoint[1], data[0], data[1]),
+    );
+  }
+  addPoint(points, subPath, midPoint(data[0], data[1], data[2], data[3]));
+  addPoint(points, subPath, midPoint(data[2], data[3], data[4], data[5]));
+  prevCtrlPoint = [data[4] - data[2], data[5] - data[3]]; // Save control point for shorthand
+}
+
+/**
+ * @param {Points} points
+ * @param {Point} subPath
+ * @param {number[] | null} basePoint
+ * @param {import('../lib/types.js').PathDataItem | null} prev
+ * @param {ReadonlyArray<number>} data
+ */
+function addSmoothCubicPoints(points, subPath, basePoint, prev, data) {
+  let ctrlPoint = basePoint;
+  if (basePoint != null && isPrevCommand(prev, 'C', 'S')) {
+    addPoint(points, subPath, [
+      basePoint[0] + 0.5 * prevCtrlPoint[0],
+      basePoint[1] + 0.5 * prevCtrlPoint[1],
+    ]);
+    ctrlPoint = [
+      basePoint[0] + prevCtrlPoint[0],
+      basePoint[1] + prevCtrlPoint[1],
+    ];
+  }
+  if (ctrlPoint != null) {
+    addPoint(
+      points,
+      subPath,
+      midPoint(ctrlPoint[0], ctrlPoint[1], data[0], data[1]),
+    );
+  }
+  addPoint(points, subPath, midPoint(data[0], data[1], data[2], data[3]));
+  prevCtrlPoint = [data[2] - data[0], data[3] - data[1]];
+}
+
+/**
+ * @param {Points} points
+ * @param {Point} subPath
+ * @param {number[] | null} basePoint
+ * @param {ReadonlyArray<number>} data
+ */
+function addArcPoints(points, subPath, basePoint, data) {
+  if (basePoint == null) {
+    return;
+  }
+  let base = basePoint;
+
+  // Convert the arc to Bézier curves and use the same approximation
+  // @ts-expect-error no idea what's going on here
+  const curves = a2c.apply(0, base.concat(data));
+  let cData = toAbsoluteCoords(curves.splice(0, 6), base);
+  while (cData.length) {
+    addPoint(points, subPath, midPoint(base[0], base[1], cData[0], cData[1]));
+    addPoint(points, subPath, midPoint(cData[0], cData[1], cData[2], cData[3]));
+    addPoint(points, subPath, midPoint(cData[2], cData[3], cData[4], cData[5]));
+    if (curves.length) {
+      base = cData.slice(-2);
+      addPoint(points, subPath, base);
+    }
+    cData = toAbsoluteCoords(curves.splice(0, 6), base);
+  }
+}
+
+/**
+ * @param {number[]} coords
+ * @param {ReadonlyArray<number>} base
+ * @returns {number[]}
+ */
+function toAbsoluteCoords(coords, base) {
+  return coords.map((n, i) => n + base[i % 2]);
 }
 
 /**
