@@ -403,17 +403,40 @@ function filters(path, params, { isSafeToUseZ, isSafeToRemove, hasMarkerMid }) {
   /** @type {Point | undefined} */
   let prevQControlPoint;
 
-  path = path.filter(function (item, index, path) {
-    const qControlPoint = prevQControlPoint;
+  /** @type {import('../lib/types.js').PathDataItem} */
+  let item;
+  let index = 0;
+  /** @type {import('../lib/types.js').PathDataCommand} */
+  let command;
+  /** @type {number[]} */
+  let data = [];
+  /** @type {number[]} */
+  let sdata = [];
+  /** @type {import('../lib/types.js').PathDataItem} */
+  let next;
+  /** @type {Point | undefined} */
+  let qControlPoint;
+  /** @type {number | undefined} */
+  let sagitta;
 
-    let command = item.command;
-    let data = item.args;
-    let next = path[index + 1];
+  /** @type {import('../lib/types.js').PathDataItem} */
+  let arc;
+  /** @type {import('../lib/types.js').PathDataItem[]} */
+  let output = [];
+  /** @type {import('../lib/types.js').PathDataItem[]} */
+  let arcCurves = [];
+  /** @type {Point} */
+  let relCenter = [0, 0];
+  let relCircle = { center: relCenter, radius: 0 };
+  let r = 0;
+  let angle = 0;
+  let sweep = 0;
+  let hasPrev = 0;
+  let suffix = '';
+  let j = 0;
 
-    if (command !== 'Z' && command !== 'z') {
-      let sdata = data;
-      let circle;
-
+  const drawPhases = [
+    function () {
       if (command === 's') {
         sdata = [0, 0].concat(data);
 
@@ -424,6 +447,10 @@ function filters(path, params, { isSafeToUseZ, isSafeToRemove, hasMarkerMid }) {
         sdata[0] = pdata[n - 2] - pdata[n - 4];
         sdata[1] = pdata[n - 1] - pdata[n - 3];
       }
+      return true;
+    },
+    function () {
+      let circle;
 
       // convert curves to arcs if possible
       if (
@@ -432,11 +459,10 @@ function filters(path, params, { isSafeToUseZ, isSafeToRemove, hasMarkerMid }) {
         isConvex(sdata) &&
         (circle = findCircle(sdata))
       ) {
-        const r = roundData([circle.radius])[0];
-        let angle = findArcAngle(sdata, circle);
-        const sweep = sdata[5] * sdata[0] - sdata[4] * sdata[1] > 0 ? 1 : 0;
-        /** @type {import('../lib/types.js').PathDataItem} */
-        let arc = {
+        r = roundData([circle.radius])[0];
+        angle = findArcAngle(sdata, circle);
+        sweep = Number(sdata[5] * sdata[0] - sdata[4] * sdata[1] > 0);
+        arc = {
           command: 'a',
           args: [r, r, 0, 0, sweep, sdata[4], sdata[5]],
           // @ts-expect-error
@@ -444,19 +470,13 @@ function filters(path, params, { isSafeToUseZ, isSafeToRemove, hasMarkerMid }) {
           // @ts-expect-error
           base: item.base,
         };
-        /** @type {import('../lib/types.js').PathDataItem[]} */
-        const output = [arc];
+        output = [arc];
         // relative coordinates to adjust the found circle
-        /** @type {Point} */
-        const relCenter = [
-          circle.center[0] - sdata[4],
-          circle.center[1] - sdata[5],
-        ];
-        const relCircle = { center: relCenter, radius: circle.radius };
-        const arcCurves = [item];
-        let hasPrev = 0;
-        let suffix = '';
-        let nextLonghand;
+        relCenter = [circle.center[0] - sdata[4], circle.center[1] - sdata[5]];
+        relCircle = { center: relCenter, radius: circle.radius };
+        arcCurves = [item];
+        hasPrev = 0;
+        suffix = '';
 
         if (
           (prev.command == 'c' &&
@@ -471,130 +491,23 @@ function filters(path, params, { isSafeToUseZ, isSafeToRemove, hasMarkerMid }) {
           arc.args[5] = arc.coords[0] - arc.base[0];
           // @ts-expect-error
           arc.args[6] = arc.coords[1] - arc.base[1];
-          const prevData = prev.command == 'a' ? prev.sdata : prev.args;
-          const prevAngle = findArcAngle(prevData, {
-            center: [
-              prevData[4] + circle.center[0],
-              prevData[5] + circle.center[1],
-            ],
-            radius: circle.radius,
-          });
-          angle += prevAngle;
-          if (angle > Math.PI) {
-            arc.args[3] = 1;
-          }
+          addPrevAngle(circle);
           hasPrev = 1;
         }
 
         // check if next curves are fitting the arc
-        for (
-          var j = index;
-          (next = path[++j]) && (next.command === 'c' || next.command === 's');
-        ) {
-          let nextData = next.args;
-          if (next.command == 's') {
-            nextLonghand = makeLonghand(
-              { command: 's', args: next.args.slice() },
-              path[j - 1].args,
-            );
-            nextData = nextLonghand.args;
-            nextLonghand.args = nextData.slice(0, 2);
-            suffix = stringify([nextLonghand]);
-          }
-          if (isConvex(nextData) && isArc(nextData, relCircle)) {
-            angle += findArcAngle(nextData, relCircle);
-            if (angle - 2 * Math.PI > 1e-3) {
-              break;
-            } // more than 360°
-            if (angle > Math.PI) {
-              arc.args[3] = 1;
-            }
-            arcCurves.push(next);
-            if (2 * Math.PI - angle > 1e-3) {
-              // less than 360°
-              // @ts-expect-error
-              arc.coords = next.coords;
-              // @ts-expect-error
-              arc.args[5] = arc.coords[0] - arc.base[0];
-              // @ts-expect-error
-              arc.args[6] = arc.coords[1] - arc.base[1];
-            } else {
-              // full circle, make a half-circle arc and add a second one
-              arc.args[5] = 2 * (relCircle.center[0] - nextData[4]);
-              arc.args[6] = 2 * (relCircle.center[1] - nextData[5]);
-              // @ts-expect-error
-              arc.coords = [
-                // @ts-expect-error
-                arc.base[0] + arc.args[5],
-                // @ts-expect-error
-                arc.base[1] + arc.args[6],
-              ];
-              arc = {
-                command: 'a',
-                args: [
-                  r,
-                  r,
-                  0,
-                  0,
-                  sweep,
-                  // @ts-expect-error
-                  next.coords[0] - arc.coords[0],
-                  // @ts-expect-error
-                  next.coords[1] - arc.coords[1],
-                ],
-                // @ts-expect-error
-                coords: next.coords,
-                // @ts-expect-error
-                base: arc.coords,
-              };
-              output.push(arc);
-              j++;
-              break;
-            }
-            relCenter[0] -= nextData[4];
-            relCenter[1] -= nextData[5];
-          } else {
-            break;
-          }
-        }
+        scanNextCurves();
 
-        if ((stringify(output) + suffix).length < stringify(arcCurves).length) {
-          if (path[j] && path[j].command == 's') {
-            makeLonghand(path[j], path[j - 1].args);
-          }
-          if (hasPrev) {
-            const prevArc = output.shift();
-            // @ts-expect-error
-            roundData(prevArc.args);
-            // @ts-expect-error
-            relSubpoint[0] += prevArc.args[5] - prev.args[prev.args.length - 2];
-            // @ts-expect-error
-            relSubpoint[1] += prevArc.args[6] - prev.args[prev.args.length - 1];
-            prev.command = 'a';
-            // @ts-expect-error
-            prev.args = prevArc.args;
-            // @ts-expect-error
-            item.base = prev.coords = prevArc.coords;
-          }
-          // @ts-expect-error
-          arc = output.shift();
-          if (arcCurves.length == 1) {
-            // @ts-expect-error
-            item.sdata = sdata.slice(); // preserve curve data for future checks
-          } else if (arcCurves.length - 1 - hasPrev > 0) {
-            // filter out consumed next items
-            path.splice(index + 1, arcCurves.length - 1 - hasPrev, ...output);
-          }
-          if (!arc) {
-            return false;
-          }
-          command = 'a';
-          data = arc.args;
-          // @ts-expect-error
-          item.coords = arc.coords;
+        if (
+          (stringify(output) + suffix).length < stringify(arcCurves).length &&
+          !applyArc()
+        ) {
+          return false;
         }
       }
-
+      return true;
+    },
+    function () {
       // Rounding relative coordinates, taking in account accumulating error
       // to get closer to absolute coordinates. Sum of rounded value remains same:
       // l .25 3 .25 2 .25 3 .25 2 -> l .3 3 .2 2 .3 3 .2 2
@@ -624,7 +537,11 @@ function filters(path, params, { isSafeToUseZ, isSafeToRemove, hasMarkerMid }) {
           data[6] += item.base[1] - relSubpoint[1];
         }
         roundData(data);
-
+      }
+      return true;
+    },
+    function () {
+      if (precision !== false) {
         if (command == 'h') {
           relSubpoint[0] += data[0];
         } else if (command == 'v') {
@@ -640,10 +557,12 @@ function filters(path, params, { isSafeToUseZ, isSafeToRemove, hasMarkerMid }) {
           pathBase[1] = relSubpoint[1];
         }
       }
-
+      return true;
+    },
+    function () {
       // round arc radius more accurately
       // eg m 0 0 a 1234.567 1234.567 0 0 1 10 0 -> m 0 0 a 1235 1235 0 0 1 10 0
-      const sagitta = command === 'a' ? calculateSagitta(data) : undefined;
+      sagitta = command === 'a' ? calculateSagitta(data) : undefined;
       if (params.smartArcRounding && sagitta !== undefined && precision) {
         for (let precisionNew = precision; precisionNew >= 0; precisionNew--) {
           const radius = toFixed(data[0], precisionNew);
@@ -658,19 +577,25 @@ function filters(path, params, { isSafeToUseZ, isSafeToRemove, hasMarkerMid }) {
           }
         }
       }
-
+      return true;
+    },
+    function () {
       // convert straight curves into lines segments
       if (params.straightCurves) {
         if (
           (command === 'c' && isCurveStraightLine(data)) ||
           (command === 's' && isCurveStraightLine(sdata))
         ) {
-          if (next && next.command == 's') {
-            makeLonghand(next, data);
-          } // fix up next curve
+          makeNextSmoothLonghand(next, data); // fix up next curve
           command = 'l';
           data = data.slice(-2);
-        } else if (
+        }
+      }
+      return true;
+    },
+    function () {
+      if (params.straightCurves) {
+        if (
           (command === 'q' && isCurveStraightLine(data)) ||
           (command === 't' && prev.command !== 'q' && prev.command !== 't')
         ) {
@@ -690,7 +615,13 @@ function filters(path, params, { isSafeToUseZ, isSafeToRemove, hasMarkerMid }) {
           } // fix up next curve
           command = 'l';
           data = data.slice(-2);
-        } else if (
+        }
+      }
+      return true;
+    },
+    function () {
+      if (params.straightCurves) {
+        if (
           command === 'a' &&
           (data[0] === 0 ||
             data[1] === 0 ||
@@ -700,7 +631,9 @@ function filters(path, params, { isSafeToUseZ, isSafeToRemove, hasMarkerMid }) {
           data = data.slice(-2);
         }
       }
-
+      return true;
+    },
+    function () {
       // degree-lower c to q when possible
       // m 0 12 C 4 4 8 4 12 12 → M 0 12 Q 6 0 12 12
       if (params.convertToQ && command == 'c') {
@@ -733,16 +666,16 @@ function filters(path, params, { isSafeToUseZ, isSafeToRemove, hasMarkerMid }) {
             if (newLength < originalLength) {
               // fix up next curve: an s reflects the cubic's second control
               // point, which the quadratic no longer carries
-              if (next && next.command == 's') {
-                makeLonghand(next, data);
-              }
+              makeNextSmoothLonghand(next, data);
               command = 'q';
               data = newData;
             }
           }
         }
       }
-
+      return true;
+    },
+    function () {
       // horizontal and vertical line shorthands
       // l 50 0 → h 50
       // l 0 50 → v 50
@@ -755,7 +688,9 @@ function filters(path, params, { isSafeToUseZ, isSafeToRemove, hasMarkerMid }) {
           data.shift();
         }
       }
-
+      return true;
+    },
+    function () {
       // collapse repeated commands
       // h 20 h 30 -> h 50
       if (
@@ -776,45 +711,39 @@ function filters(path, params, { isSafeToUseZ, isSafeToRemove, hasMarkerMid }) {
         path[index] = prev;
         return false;
       }
-
+      return true;
+    },
+    function () {
       // convert curves into smooth shorthands
       if (params.curveSmoothShorthands && prev.command) {
         // curveto
         if (command === 'c') {
-          // c + c → c + s
           if (
-            prev.command === 'c' &&
-            Math.abs(data[0] - -(prev.args[2] - prev.args[4])) < error &&
-            Math.abs(data[1] - -(prev.args[3] - prev.args[5])) < error
-          ) {
-            command = 's';
-            data = data.slice(2);
-          }
-
-          // s + c → s + s
-          else if (
-            prev.command === 's' &&
-            Math.abs(data[0] - -(prev.args[0] - prev.args[2])) < error &&
-            Math.abs(data[1] - -(prev.args[1] - prev.args[3])) < error
-          ) {
-            command = 's';
-            data = data.slice(2);
-          }
-
-          // [^cs] + c → [^cs] + s
-          else if (
-            prev.command !== 'c' &&
-            prev.command !== 's' &&
-            Math.abs(data[0]) < error &&
-            Math.abs(data[1]) < error
+            // c + c → c + s
+            (prev.command === 'c' &&
+              Math.abs(data[0] - -(prev.args[2] - prev.args[4])) < error &&
+              Math.abs(data[1] - -(prev.args[3] - prev.args[5])) < error) ||
+            // s + c → s + s
+            (prev.command === 's' &&
+              Math.abs(data[0] - -(prev.args[0] - prev.args[2])) < error &&
+              Math.abs(data[1] - -(prev.args[1] - prev.args[3])) < error) ||
+            // [^cs] + c → [^cs] + s
+            (prev.command !== 'c' &&
+              prev.command !== 's' &&
+              Math.abs(data[0]) < error &&
+              Math.abs(data[1]) < error)
           ) {
             command = 's';
             data = data.slice(2);
           }
         }
-
+      }
+      return true;
+    },
+    function () {
+      if (params.curveSmoothShorthands && prev.command) {
         // quadratic Bézier curveto
-        else if (command === 'q') {
+        if (command === 'q') {
           // q + q → q + t
           if (
             prev.command === 'q' &&
@@ -850,7 +779,9 @@ function filters(path, params, { isSafeToUseZ, isSafeToRemove, hasMarkerMid }) {
           }
         }
       }
-
+      return true;
+    },
+    function () {
       // remove useless non-first path segments
       if (
         params.removeUseless &&
@@ -879,7 +810,9 @@ function filters(path, params, { isSafeToUseZ, isSafeToRemove, hasMarkerMid }) {
           return false;
         }
       }
-
+      return true;
+    },
+    function () {
       // convert going home to z
       // m 0 0 h 5 v 5 l -5 -5 -> m 0 0 h 5 v 5 z
       if (
@@ -897,16 +830,184 @@ function filters(path, params, { isSafeToUseZ, isSafeToRemove, hasMarkerMid }) {
           data = [];
         }
       }
-
+      return true;
+    },
+    function () {
       item.command = command;
       item.args = data;
-    } else {
+      return true;
+    },
+  ];
+
+  const closePhases = [
+    function () {
       // z resets coordinates
       relSubpoint[0] = pathBase[0];
       relSubpoint[1] = pathBase[1];
-      if (prev.command === 'Z' || prev.command === 'z') {
+      return !(prev.command === 'Z' || prev.command === 'z');
+    },
+  ];
+
+  /**
+   * Adds the angle of the previous curve to the arc being built.
+   *
+   * @param {Circle} circle
+   */
+  function addPrevAngle(circle) {
+    const prevData = prev.command == 'a' ? prev.sdata : prev.args;
+    const prevAngle = findArcAngle(prevData, {
+      center: [prevData[4] + circle.center[0], prevData[5] + circle.center[1]],
+      radius: circle.radius,
+    });
+    angle += prevAngle;
+    if (angle > Math.PI) {
+      arc.args[3] = 1;
+    }
+  }
+
+  /**
+   * Checks the next curve against the arc and extends the arc when it fits.
+   *
+   * @returns {boolean} false when the scan has to stop
+   */
+  function extendArc() {
+    let nextData = next.args;
+    if (next.command == 's') {
+      const nextLonghand = makeLonghand(
+        { command: 's', args: next.args.slice() },
+        path[j - 1].args,
+      );
+      nextData = nextLonghand.args;
+      nextLonghand.args = nextData.slice(0, 2);
+      suffix = stringify([nextLonghand]);
+    }
+    if (isConvex(nextData) && isArc(nextData, relCircle)) {
+      angle += findArcAngle(nextData, relCircle);
+      if (angle - 2 * Math.PI > 1e-3) {
+        return false;
+      } // more than 360°
+      if (angle > Math.PI) {
+        arc.args[3] = 1;
+      }
+      arcCurves.push(next);
+      if (2 * Math.PI - angle > 1e-3) {
+        // less than 360°
+        // @ts-expect-error
+        arc.coords = next.coords;
+        // @ts-expect-error
+        arc.args[5] = arc.coords[0] - arc.base[0];
+        // @ts-expect-error
+        arc.args[6] = arc.coords[1] - arc.base[1];
+      } else {
+        // full circle, make a half-circle arc and add a second one
+        arc.args[5] = 2 * (relCircle.center[0] - nextData[4]);
+        arc.args[6] = 2 * (relCircle.center[1] - nextData[5]);
+        // @ts-expect-error
+        arc.coords = [
+          // @ts-expect-error
+          arc.base[0] + arc.args[5],
+          // @ts-expect-error
+          arc.base[1] + arc.args[6],
+        ];
+        arc = {
+          command: 'a',
+          args: [
+            r,
+            r,
+            0,
+            0,
+            sweep,
+            // @ts-expect-error
+            next.coords[0] - arc.coords[0],
+            // @ts-expect-error
+            next.coords[1] - arc.coords[1],
+          ],
+          // @ts-expect-error
+          coords: next.coords,
+          // @ts-expect-error
+          base: arc.coords,
+        };
+        output.push(arc);
+        j++;
         return false;
       }
+      relCenter[0] -= nextData[4];
+      relCenter[1] -= nextData[5];
+      return true;
+    }
+    return false;
+  }
+
+  /**
+   * Checks if next curves are fitting the arc.
+   */
+  function scanNextCurves() {
+    for (
+      j = index;
+      (next = path[++j]) && (next.command === 'c' || next.command === 's');
+    ) {
+      if (!extendArc()) {
+        break;
+      }
+    }
+  }
+
+  /**
+   * Replaces the fitted curves with the arc.
+   *
+   * @returns {boolean} false when the item has to be dropped
+   */
+  function applyArc() {
+    if (path[j] && path[j].command == 's') {
+      makeLonghand(path[j], path[j - 1].args);
+    }
+    if (hasPrev) {
+      const prevArc = output.shift();
+      // @ts-expect-error
+      roundData(prevArc.args);
+      // @ts-expect-error
+      relSubpoint[0] += prevArc.args[5] - prev.args[prev.args.length - 2];
+      // @ts-expect-error
+      relSubpoint[1] += prevArc.args[6] - prev.args[prev.args.length - 1];
+      prev.command = 'a';
+      // @ts-expect-error
+      prev.args = prevArc.args;
+      // @ts-expect-error
+      item.base = prev.coords = prevArc.coords;
+    }
+    // @ts-expect-error
+    arc = output.shift();
+    if (arcCurves.length == 1) {
+      // @ts-expect-error
+      item.sdata = sdata.slice(); // preserve curve data for future checks
+    } else if (arcCurves.length - 1 - hasPrev > 0) {
+      // filter out consumed next items
+      path.splice(index + 1, arcCurves.length - 1 - hasPrev, ...output);
+    }
+    if (!arc) {
+      return false;
+    }
+    command = 'a';
+    data = arc.args;
+    // @ts-expect-error
+    item.coords = arc.coords;
+    return true;
+  }
+
+  path = path.filter(function (currentItem, currentIndex) {
+    item = currentItem;
+    index = currentIndex;
+    qControlPoint = prevQControlPoint;
+
+    command = item.command;
+    data = item.args;
+    next = path[index + 1];
+    sdata = data;
+
+    const phases =
+      command !== 'Z' && command !== 'z' ? drawPhases : closePhases;
+    if (!phases.every((phase) => phase())) {
+      return false;
     }
     if (
       (command === 'Z' || command === 'z') &&
@@ -1174,6 +1275,18 @@ function calculateSagitta(data) {
     return undefined;
   }
   return rx - Math.sqrt(rx ** 2 - 0.25 * chord ** 2);
+}
+
+/**
+ * Converts next curve to full form when it is an `s` shorthand.
+ *
+ * @param {import('../lib/types.js').PathDataItem | undefined} next
+ * @param {ReadonlyArray<number>} data
+ */
+function makeNextSmoothLonghand(next, data) {
+  if (next && next.command == 's') {
+    makeLonghand(next, data);
+  }
 }
 
 /**
