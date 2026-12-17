@@ -11,6 +11,94 @@ export const description =
   'converts one-stop (single color) gradients to a plain color';
 
 /**
+ * @param {import('../lib/types.js').XastElement} node
+ * @returns {import('../lib/types.js').XastChild[]}
+ */
+const getStops = (node) => {
+  return node.children.filter((child) => {
+    return child.type === 'element' && child.name === 'stop';
+  });
+};
+
+/**
+ * @param {import('../lib/types.js').XastRoot} root
+ * @param {import('../lib/types.js').XastElement} node
+ * @param {import('../lib/types.js').XastChild[]} stops
+ * @returns {import('../lib/types.js').XastChild | null | undefined}
+ */
+const resolveEffectiveNode = (root, node, stops) => {
+  const href = node.attributes['xlink:href'] || node.attributes['href'];
+  if (stops.length === 0 && href != null && href.startsWith('#')) {
+    return querySelector(root, href);
+  }
+  return node;
+};
+
+/**
+ * @param {ReturnType<typeof collectStylesheet>} stylesheet
+ * @param {import('../lib/types.js').XastChild} stop
+ * @returns {string | undefined}
+ */
+const getStaticStopColor = (stylesheet, stop) => {
+  if (stop.type !== 'element') {
+    return undefined;
+  }
+  const style = computeStyle(stylesheet, stop)['stop-color'];
+  if (style != null && style.type === 'static') {
+    return style.value;
+  }
+  return undefined;
+};
+
+/**
+ * @param {import('../lib/types.js').XastRoot} root
+ * @param {string} selectorVal
+ * @param {string | undefined} color
+ */
+const replaceColorAttributes = (root, selectorVal, color) => {
+  const selector = [...colorsProps]
+    .map((attr) => `[${attr}="${selectorVal}"]`)
+    .join(',');
+  const elements = querySelectorAll(root, selector);
+  for (const element of elements) {
+    if (element.type !== 'element') {
+      continue;
+    }
+
+    for (const attr of colorsProps) {
+      if (element.attributes[attr] !== selectorVal) {
+        continue;
+      }
+
+      if (color != null) {
+        element.attributes[attr] = color;
+      } else {
+        delete element.attributes[attr];
+      }
+    }
+  }
+};
+
+/**
+ * @param {import('../lib/types.js').XastRoot} root
+ * @param {string} selectorVal
+ * @param {string | undefined} color
+ */
+const replaceStyleReferences = (root, selectorVal, color) => {
+  const styledElements = querySelectorAll(root, `[style*=${selectorVal}]`);
+  for (const element of styledElements) {
+    if (element.type !== 'element') {
+      continue;
+    }
+
+    element.attributes.style = element.attributes.style.replace(
+      selectorVal,
+      color || attrsGroupsDefaults.presentation['stop-color'],
+    );
+  }
+};
+
+/**
  * Converts one-stop (single color) gradients to a plain color.
  *
  * @author Seth Falco <seth@falco.fun>
@@ -54,24 +142,15 @@ export const fn = (root) => {
           return;
         }
 
-        const stops = node.children.filter((child) => {
-          return child.type === 'element' && child.name === 'stop';
-        });
-
-        const href = node.attributes['xlink:href'] || node.attributes['href'];
-        const effectiveNode =
-          stops.length === 0 && href != null && href.startsWith('#')
-            ? querySelector(root, href)
-            : node;
+        const stops = getStops(node);
+        const effectiveNode = resolveEffectiveNode(root, node, stops);
 
         if (effectiveNode == null || effectiveNode.type !== 'element') {
           gradientsToDetach.set(node, parentNode);
           return;
         }
 
-        const effectiveStops = effectiveNode.children.filter((child) => {
-          return child.type === 'element' && child.name === 'stop';
-        });
+        const effectiveStops = getStops(effectiveNode);
 
         if (
           effectiveStops.length !== 1 ||
@@ -86,50 +165,11 @@ export const fn = (root) => {
 
         gradientsToDetach.set(node, parentNode);
 
-        let color;
-        const style = computeStyle(stylesheet, effectiveStops[0])['stop-color'];
-        if (style != null && style.type === 'static') {
-          color = style.value;
-        }
-
+        const color = getStaticStopColor(stylesheet, effectiveStops[0]);
         const selectorVal = `url(#${node.attributes.id})`;
 
-        const selector = [...colorsProps]
-          .map((attr) => `[${attr}="${selectorVal}"]`)
-          .join(',');
-        const elements = querySelectorAll(root, selector);
-        for (const element of elements) {
-          if (element.type !== 'element') {
-            continue;
-          }
-
-          for (const attr of colorsProps) {
-            if (element.attributes[attr] !== selectorVal) {
-              continue;
-            }
-
-            if (color != null) {
-              element.attributes[attr] = color;
-            } else {
-              delete element.attributes[attr];
-            }
-          }
-        }
-
-        const styledElements = querySelectorAll(
-          root,
-          `[style*=${selectorVal}]`,
-        );
-        for (const element of styledElements) {
-          if (element.type !== 'element') {
-            continue;
-          }
-
-          element.attributes.style = element.attributes.style.replace(
-            selectorVal,
-            color || attrsGroupsDefaults.presentation['stop-color'],
-          );
-        }
+        replaceColorAttributes(root, selectorVal, color);
+        replaceStyleReferences(root, selectorVal, color);
       },
 
       exit: (node) => {
