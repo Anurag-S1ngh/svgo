@@ -241,6 +241,26 @@ export const fn = (_root, params) => {
     isIdPreserved(candidate) ||
     (referencesById.has(candidate) && nodeById.get(candidate) == null);
 
+  /**
+   * @param {?number[]} currentId
+   * @returns {number[]}
+   */
+  const nextFreeId = (currentId) => {
+    let nextId = currentId;
+    do {
+      nextId = generateId(nextId);
+    } while (isIdTaken(getIdString(nextId)));
+    return nextId;
+  };
+
+  const removeUnpreservedIds = () => {
+    for (const [id, node] of nodeById) {
+      if (isIdPreserved(id) === false) {
+        delete node.attributes.id;
+      }
+    }
+  };
+
   return {
     element: {
       enter: (node) => {
@@ -275,12 +295,8 @@ export const fn = (_root, params) => {
           }
           // replace referenced IDs with the minified ones
           if (minify && isIdPreserved(id) === false) {
-            /** @type {?string} */
-            let currentIdString;
-            do {
-              currentId = generateId(currentId);
-              currentIdString = getIdString(currentId);
-            } while (isIdTaken(currentIdString));
+            currentId = nextFreeId(currentId);
+            const currentIdString = getIdString(currentId);
             node.attributes.id = currentIdString;
             replaceReferences(id, currentIdString, refs);
           }
@@ -289,11 +305,7 @@ export const fn = (_root, params) => {
         }
         // remove non-referenced IDs attributes from elements
         if (remove) {
-          for (const [id, node] of nodeById) {
-            if (isIdPreserved(id) === false) {
-              delete node.attributes.id;
-            }
-          }
+          removeUnpreservedIds();
         }
       },
     },
