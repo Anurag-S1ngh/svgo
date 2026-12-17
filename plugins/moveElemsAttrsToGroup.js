@@ -6,6 +6,102 @@ export const description =
   'Move common attributes of group children to the group';
 
 /**
+ * Find common attributes in group children.
+ *
+ * @param {import('../lib/types.js').XastElement} group
+ * @returns {{ commonAttributes: Map<string, string>, everyChildIsPath: boolean }}
+ */
+const collectCommonAttributes = (group) => {
+  /** @type {Map<string, string>} */
+  const commonAttributes = new Map();
+  let initial = true;
+  let everyChildIsPath = true;
+  for (const child of group.children) {
+    if (child.type !== 'element') {
+      continue;
+    }
+    if (!pathElems.has(child.name)) {
+      everyChildIsPath = false;
+    }
+    if (initial) {
+      initial = false;
+      collectInheritableAttributes(child, commonAttributes);
+    } else {
+      excludeUncommonAttributes(child, commonAttributes);
+    }
+  }
+  return { commonAttributes, everyChildIsPath };
+};
+
+/**
+ * Collect all inheritable attributes from the first child element.
+ *
+ * @param {import('../lib/types.js').XastElement} child
+ * @param {Map<string, string>} commonAttributes
+ */
+const collectInheritableAttributes = (child, commonAttributes) => {
+  for (const [name, value] of Object.entries(child.attributes)) {
+    // consider only inheritable attributes
+    if (inheritableAttrs.has(name)) {
+      commonAttributes.set(name, value);
+    }
+  }
+};
+
+/**
+ * Exclude uncommon attributes from the initial list.
+ *
+ * @param {import('../lib/types.js').XastElement} child
+ * @param {Map<string, string>} commonAttributes
+ */
+const excludeUncommonAttributes = (child, commonAttributes) => {
+  for (const [name, value] of commonAttributes) {
+    if (child.attributes[name] !== value) {
+      commonAttributes.delete(name);
+    }
+  }
+};
+
+/**
+ * @param {import('../lib/types.js').XastElement} group
+ * @returns {boolean}
+ */
+const hasTransformBlockingAttrs = (group) =>
+  group.attributes['filter'] != null ||
+  group.attributes['clip-path'] != null ||
+  group.attributes.mask != null;
+
+/**
+ * @param {import('../lib/types.js').XastElement} group
+ * @param {string} name
+ * @param {string} value
+ */
+const applyAttributeToGroup = (group, name, value) => {
+  if (name !== 'transform') {
+    group.attributes[name] = value;
+  } else if (group.attributes.transform != null) {
+    group.attributes.transform = `${group.attributes.transform} ${value}`;
+  } else {
+    group.attributes.transform = value;
+  }
+};
+
+/**
+ * @param {import('../lib/types.js').XastElement} group
+ * @param {Map<string, string>} commonAttributes
+ */
+const removeAttributesFromChildren = (group, commonAttributes) => {
+  for (const child of group.children) {
+    if (child.type !== 'element') {
+      continue;
+    }
+    for (const [name] of commonAttributes) {
+      delete child.attributes[name];
+    }
+  }
+};
+
+/**
  * Move common attributes of group children to the group
  *
  * @example
@@ -55,45 +151,11 @@ export const fn = (root) => {
           return;
         }
 
-        /**
-         * Find common attributes in group children.
-         *
-         * @type {Map<string, string>}
-         */
-        const commonAttributes = new Map();
-        let initial = true;
-        let everyChildIsPath = true;
-        for (const child of node.children) {
-          if (child.type === 'element') {
-            if (!pathElems.has(child.name)) {
-              everyChildIsPath = false;
-            }
-            if (initial) {
-              initial = false;
-              // collect all inheritable attributes from first child element
-              for (const [name, value] of Object.entries(child.attributes)) {
-                // consider only inheritable attributes
-                if (inheritableAttrs.has(name)) {
-                  commonAttributes.set(name, value);
-                }
-              }
-            } else {
-              // exclude uncommon attributes from initial list
-              for (const [name, value] of commonAttributes) {
-                if (child.attributes[name] !== value) {
-                  commonAttributes.delete(name);
-                }
-              }
-            }
-          }
-        }
+        const { commonAttributes, everyChildIsPath } =
+          collectCommonAttributes(node);
 
         // preserve transform on children when group has filter or clip-path or mask
-        if (
-          node.attributes['filter'] != null ||
-          node.attributes['clip-path'] != null ||
-          node.attributes.mask != null
-        ) {
+        if (hasTransformBlockingAttrs(node)) {
           commonAttributes.delete('transform');
         }
 
@@ -105,25 +167,11 @@ export const fn = (root) => {
 
         // add common children attributes to group
         for (const [name, value] of commonAttributes) {
-          if (name === 'transform') {
-            if (node.attributes.transform != null) {
-              node.attributes.transform = `${node.attributes.transform} ${value}`;
-            } else {
-              node.attributes.transform = value;
-            }
-          } else {
-            node.attributes[name] = value;
-          }
+          applyAttributeToGroup(node, name, value);
         }
 
         // delete common attributes from children
-        for (const child of node.children) {
-          if (child.type === 'element') {
-            for (const [name] of commonAttributes) {
-              delete child.attributes[name];
-            }
-          }
-        }
+        removeAttributesFromChildren(node, commonAttributes);
       },
     },
   };
