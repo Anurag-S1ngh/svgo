@@ -31,6 +31,150 @@ export const description =
   'removes hidden elements (zero sized, with absent attributes)';
 
 /**
+ * @typedef HiddenRule
+ * @property {boolean} enabled
+ * @property {string} name element name the rule applies to
+ * @property {string} attr attribute that is inspected
+ * @property {boolean} childless whether the element must have no children
+ * @property {boolean} missing true to match an absent attribute, false to
+ * match the value "0"
+ */
+
+/**
+ * @param {boolean} enabled
+ * @param {string} elemName
+ * @param {string} attr
+ * @param {boolean} childless
+ * @param {boolean} missing
+ * @returns {HiddenRule}
+ */
+function makeRule(enabled, elemName, attr, childless, missing) {
+  return { enabled, name: elemName, attr, childless, missing };
+}
+
+/**
+ * @param {import('../lib/types.js').XastElement} node
+ * @param {HiddenRule} rule
+ * @returns {boolean}
+ */
+function matchesHiddenRule(node, rule) {
+  if (!rule.enabled || node.name !== rule.name) {
+    return false;
+  }
+  if (rule.childless && node.children.length !== 0) {
+    return false;
+  }
+  const value = node.attributes[rule.attr];
+  return rule.missing ? value == null : value === '0';
+}
+
+/**
+ * @param {import('../lib/types.js').XastElement} node
+ * @returns {boolean}
+ */
+function isDeoptimizing(node) {
+  return (
+    (node.name === 'style' && node.children.length !== 0) || hasScripts(node)
+  );
+}
+
+/**
+ * @param {import('../lib/types.js').XastElement} node
+ * @param {import('../lib/types.js').XastParent} parentNode
+ * @param {Map<string, Array<{ node: import('../lib/types.js').XastElement, parentNode: import('../lib/types.js').XastParent }>>} referencesById
+ */
+function collectUseReferences(node, parentNode, referencesById) {
+  for (const attr of Object.keys(node.attributes)) {
+    if (attr !== 'href' && !attr.endsWith(':href')) {
+      continue;
+    }
+    const value = node.attributes[attr];
+    const id = value.slice(1);
+
+    let refs = referencesById.get(id);
+    if (!refs) {
+      refs = [];
+      referencesById.set(id, refs);
+    }
+    refs.push({ node, parentNode });
+  }
+}
+
+/**
+ * @param {import('../lib/types.js').XastElement} node
+ * @param {Set<string>} allReferences
+ */
+function collectAttributeReferences(node, allReferences) {
+  for (const [attrName, value] of Object.entries(node.attributes)) {
+    const ids = findReferences(attrName, value);
+
+    for (const id of ids) {
+      allReferences.add(id);
+    }
+  }
+}
+
+/**
+ * @param {{ type: string, value?: string } | undefined} prop computed style
+ * @param {string} expected
+ * @returns {boolean}
+ */
+function isStaticValue(prop, expected) {
+  return Boolean(prop && prop.type === 'static' && prop.value === expected);
+}
+
+/**
+ * @param {import('../lib/types.js').XastElement} node
+ * @param {ReturnType<typeof computeStyle>} computedStyle
+ * @returns {boolean}
+ */
+function isHiddenByVisibility(node, computedStyle) {
+  return (
+    Boolean(computedStyle.visibility) &&
+    isStaticValue(computedStyle.visibility, 'hidden') &&
+    // keep if any descendant enables visibility
+    querySelector(node, '[visibility=visible]') == null
+  );
+}
+
+/**
+ * @param {import('../lib/types.js').XastElement} node
+ * @param {ReturnType<typeof computeStyle>} computedStyle
+ * @returns {boolean}
+ */
+function isHiddenByDisplay(node, computedStyle) {
+  return (
+    isStaticValue(computedStyle.display, 'none') &&
+    // markers with display: none still rendered
+    node.name !== 'marker'
+  );
+}
+
+/**
+ * @param {import('../lib/types.js').XastElement} node
+ * @param {ReturnType<typeof computeStyle>} computedStyle
+ * @returns {boolean}
+ */
+function isEmptyPath(node, computedStyle) {
+  if (node.name !== 'path') {
+    return false;
+  }
+  if (node.attributes.d == null) {
+    return true;
+  }
+  const pathData = parsePathData(node.attributes.d);
+  if (pathData.length === 0) {
+    return true;
+  }
+  // keep single point paths for markers
+  return (
+    pathData.length === 1 &&
+    computedStyle['marker-start'] == null &&
+    computedStyle['marker-end'] == null
+  );
+}
+
+/**
  * Remove hidden elements with disabled rendering:
  * - display="none"
  * - opacity="0"
@@ -67,6 +211,27 @@ export const fn = (root, params) => {
     polygonEmptyPoints = true,
   } = params;
   const stylesheet = collectStylesheet(root);
+
+  /**
+   * Elements that are removed when an attribute is zero or absent, in order.
+   * Zero-sized shapes: https://www.w3.org/TR/SVG11/shapes.html
+   * "A value of zero disables rendering of the element"
+   *
+   * @type {HiddenRule[]}
+   */
+  const hiddenRules = [
+    makeRule(circleR0, 'circle', 'r', true, false),
+    makeRule(ellipseRX0, 'ellipse', 'rx', true, false),
+    makeRule(ellipseRY0, 'ellipse', 'ry', true, false),
+    makeRule(rectWidth0, 'rect', 'width', true, false),
+    makeRule(rectHeight0 && rectWidth0, 'rect', 'height', true, false),
+    makeRule(patternWidth0, 'pattern', 'width', false, false),
+    makeRule(patternHeight0, 'pattern', 'height', false, false),
+    makeRule(imageWidth0, 'image', 'width', false, false),
+    makeRule(imageHeight0, 'image', 'height', false, false),
+    makeRule(polylineEmptyPoints, 'polyline', 'points', false, true),
+    makeRule(polygonEmptyPoints, 'polygon', 'points', false, true),
+  ];
 
   /**
    * Skip non-rendered nodes initially, and only detach if they have no ID, or
@@ -143,12 +308,7 @@ export const fn = (root, params) => {
         // opacity="0"
         //
         // https://www.w3.org/TR/SVG11/masking.html#ObjectAndGroupOpacityProperties
-        if (
-          opacity0 &&
-          computedStyle.opacity &&
-          computedStyle.opacity.type === 'static' &&
-          computedStyle.opacity.value === '0'
-        ) {
+        if (opacity0 && isStaticValue(computedStyle.opacity, '0')) {
           if (node.name === 'path') {
             nonRenderedNodes.set(node, parentNode);
             return visitSkip;
@@ -162,10 +322,7 @@ export const fn = (root, params) => {
   return {
     element: {
       enter: (node, parentNode) => {
-        if (
-          (node.name === 'style' && node.children.length !== 0) ||
-          hasScripts(node)
-        ) {
+        if (isDeoptimizing(node)) {
           deoptimized = true;
           return;
         }
@@ -175,187 +332,10 @@ export const fn = (root, params) => {
         }
 
         if (node.name === 'use') {
-          for (const attr of Object.keys(node.attributes)) {
-            if (attr !== 'href' && !attr.endsWith(':href')) {
-              continue;
-            }
-            const value = node.attributes[attr];
-            const id = value.slice(1);
-
-            let refs = referencesById.get(id);
-            if (!refs) {
-              refs = [];
-              referencesById.set(id, refs);
-            }
-            refs.push({ node, parentNode });
-          }
+          collectUseReferences(node, parentNode, referencesById);
         }
 
-        // Circles with zero radius
-        //
-        // https://www.w3.org/TR/SVG11/shapes.html#CircleElementRAttribute
-        // "A value of zero disables rendering of the element"
-        //
-        // <circle r="0">
-        if (
-          circleR0 &&
-          node.name === 'circle' &&
-          node.children.length === 0 &&
-          node.attributes.r === '0'
-        ) {
-          removeElement(node, parentNode);
-          return;
-        }
-
-        // Ellipse with zero x-axis radius
-        //
-        // https://www.w3.org/TR/SVG11/shapes.html#EllipseElementRXAttribute
-        // "A value of zero disables rendering of the element"
-        //
-        // <ellipse rx="0">
-        if (
-          ellipseRX0 &&
-          node.name === 'ellipse' &&
-          node.children.length === 0 &&
-          node.attributes.rx === '0'
-        ) {
-          removeElement(node, parentNode);
-          return;
-        }
-
-        // Ellipse with zero y-axis radius
-        //
-        // https://www.w3.org/TR/SVG11/shapes.html#EllipseElementRYAttribute
-        // "A value of zero disables rendering of the element"
-        //
-        // <ellipse ry="0">
-        if (
-          ellipseRY0 &&
-          node.name === 'ellipse' &&
-          node.children.length === 0 &&
-          node.attributes.ry === '0'
-        ) {
-          removeElement(node, parentNode);
-          return;
-        }
-
-        // Rectangle with zero width
-        //
-        // https://www.w3.org/TR/SVG11/shapes.html#RectElementWidthAttribute
-        // "A value of zero disables rendering of the element"
-        //
-        // <rect width="0">
-        if (
-          rectWidth0 &&
-          node.name === 'rect' &&
-          node.children.length === 0 &&
-          node.attributes.width === '0'
-        ) {
-          removeElement(node, parentNode);
-          return;
-        }
-
-        // Rectangle with zero height
-        //
-        // https://www.w3.org/TR/SVG11/shapes.html#RectElementHeightAttribute
-        // "A value of zero disables rendering of the element"
-        //
-        // <rect height="0">
-        if (
-          rectHeight0 &&
-          rectWidth0 &&
-          node.name === 'rect' &&
-          node.children.length === 0 &&
-          node.attributes.height === '0'
-        ) {
-          removeElement(node, parentNode);
-          return;
-        }
-
-        // Pattern with zero width
-        //
-        // https://www.w3.org/TR/SVG11/pservers.html#PatternElementWidthAttribute
-        // "A value of zero disables rendering of the element (i.e., no paint is applied)"
-        //
-        // <pattern width="0">
-        if (
-          patternWidth0 &&
-          node.name === 'pattern' &&
-          node.attributes.width === '0'
-        ) {
-          removeElement(node, parentNode);
-          return;
-        }
-
-        // Pattern with zero height
-        //
-        // https://www.w3.org/TR/SVG11/pservers.html#PatternElementHeightAttribute
-        // "A value of zero disables rendering of the element (i.e., no paint is applied)"
-        //
-        // <pattern height="0">
-        if (
-          patternHeight0 &&
-          node.name === 'pattern' &&
-          node.attributes.height === '0'
-        ) {
-          removeElement(node, parentNode);
-          return;
-        }
-
-        // Image with zero width
-        //
-        // https://www.w3.org/TR/SVG11/struct.html#ImageElementWidthAttribute
-        // "A value of zero disables rendering of the element"
-        //
-        // <image width="0">
-        if (
-          imageWidth0 &&
-          node.name === 'image' &&
-          node.attributes.width === '0'
-        ) {
-          removeElement(node, parentNode);
-          return;
-        }
-
-        // Image with zero height
-        //
-        // https://www.w3.org/TR/SVG11/struct.html#ImageElementHeightAttribute
-        // "A value of zero disables rendering of the element"
-        //
-        // <image height="0">
-        if (
-          imageHeight0 &&
-          node.name === 'image' &&
-          node.attributes.height === '0'
-        ) {
-          removeElement(node, parentNode);
-          return;
-        }
-
-        // Polyline with empty points
-        //
-        // https://www.w3.org/TR/SVG11/shapes.html#PolylineElementPointsAttribute
-        //
-        // <polyline points="">
-        if (
-          polylineEmptyPoints &&
-          node.name === 'polyline' &&
-          node.attributes.points == null
-        ) {
-          removeElement(node, parentNode);
-          return;
-        }
-
-        // Polygon with empty points
-        //
-        // https://www.w3.org/TR/SVG11/shapes.html#PolygonElementPointsAttribute
-        //
-        // <polygon points="">
-        if (
-          polygonEmptyPoints &&
-          node.name === 'polygon' &&
-          node.attributes.points == null
-        ) {
+        if (hiddenRules.some((rule) => matchesHiddenRule(node, rule))) {
           removeElement(node, parentNode);
           return;
         }
@@ -364,67 +344,15 @@ export const fn = (root, params) => {
         // https://www.w3schools.com/cssref/pr_class_visibility.asp
         const computedStyle = computeStyle(stylesheet, node);
         if (
-          isHidden &&
-          computedStyle.visibility &&
-          computedStyle.visibility.type === 'static' &&
-          computedStyle.visibility.value === 'hidden' &&
-          // keep if any descendant enables visibility
-          querySelector(node, '[visibility=visible]') == null
+          (isHidden && isHiddenByVisibility(node, computedStyle)) ||
+          (displayNone && isHiddenByDisplay(node, computedStyle)) ||
+          (pathEmptyD && isEmptyPath(node, computedStyle))
         ) {
           removeElement(node, parentNode);
           return;
         }
 
-        // display="none"
-        //
-        // https://www.w3.org/TR/SVG11/painting.html#DisplayProperty
-        // "A value of display: none indicates that the given element
-        // and its children shall not be rendered directly"
-        if (
-          displayNone &&
-          computedStyle.display &&
-          computedStyle.display.type === 'static' &&
-          computedStyle.display.value === 'none' &&
-          // markers with display: none still rendered
-          node.name !== 'marker'
-        ) {
-          removeElement(node, parentNode);
-          return;
-        }
-
-        // Path with empty data
-        //
-        // https://www.w3.org/TR/SVG11/paths.html#DAttribute
-        //
-        // <path d=""/>
-        if (pathEmptyD && node.name === 'path') {
-          if (node.attributes.d == null) {
-            removeElement(node, parentNode);
-            return;
-          }
-          const pathData = parsePathData(node.attributes.d);
-          if (pathData.length === 0) {
-            removeElement(node, parentNode);
-            return;
-          }
-          // keep single point paths for markers
-          if (
-            pathData.length === 1 &&
-            computedStyle['marker-start'] == null &&
-            computedStyle['marker-end'] == null
-          ) {
-            removeElement(node, parentNode);
-            return;
-          }
-        }
-
-        for (const [name, value] of Object.entries(node.attributes)) {
-          const ids = findReferences(name, value);
-
-          for (const id of ids) {
-            allReferences.add(id);
-          }
-        }
+        collectAttributeReferences(node, allReferences);
       },
     },
     root: {
