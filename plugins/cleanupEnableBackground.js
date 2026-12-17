@@ -37,114 +37,156 @@ export const fn = (root) => {
   return {
     element: {
       enter: (node) => {
-        /** @type {?csstree.CssNode} */
-        let newStyle = null;
-        /** @type {?csstree.ListItem<csstree.CssNode>} */
-        let enableBackgroundDeclaration = null;
-
-        if (node.attributes.style != null) {
-          newStyle = csstree.parse(node.attributes.style, {
-            context: 'declarationList',
-          });
-
-          if (newStyle.type === 'DeclarationList') {
-            /** @type {csstree.ListItem<csstree.CssNode>[]} */
-            const enableBackgroundDeclarations = [];
-
-            csstree.walk(newStyle, (node, nodeItem) => {
-              if (
-                node.type === 'Declaration' &&
-                node.property === 'enable-background'
-              ) {
-                enableBackgroundDeclarations.push(nodeItem);
-                enableBackgroundDeclaration = nodeItem;
-              }
-            });
-
-            for (let i = 0; i < enableBackgroundDeclarations.length - 1; i++) {
-              newStyle.children.remove(enableBackgroundDeclarations[i]);
-            }
-          }
-        }
+        const { newStyle, enableBackgroundDeclaration } =
+          parseStyleAttribute(node);
 
         if (!hasFilter) {
           delete node.attributes['enable-background'];
-
-          if (newStyle?.type === 'DeclarationList') {
-            if (enableBackgroundDeclaration) {
-              newStyle.children.remove(enableBackgroundDeclaration);
-            }
-
-            if (newStyle.children.isEmpty) {
-              delete node.attributes.style;
-            } else {
-              node.attributes.style = csstree.generate(newStyle);
-            }
-          }
-
-          return;
-        }
-
-        const hasDimensions =
-          node.attributes.width != null && node.attributes.height != null;
-
-        if (
-          (node.name === 'svg' ||
-            node.name === 'mask' ||
-            node.name === 'pattern') &&
-          hasDimensions
-        ) {
-          const attrValue = node.attributes['enable-background'];
-          const attrCleaned = cleanupValue(
-            attrValue,
-            node.name,
-            node.attributes.width,
-            node.attributes.height,
-          );
-
-          if (attrCleaned) {
-            node.attributes['enable-background'] = attrCleaned;
-          } else {
-            delete node.attributes['enable-background'];
-          }
 
           if (
             newStyle?.type === 'DeclarationList' &&
             enableBackgroundDeclaration
           ) {
-            const styleValue = csstree.generate(
-              // @ts-expect-error
-              enableBackgroundDeclaration.data.value,
-            );
-            const styleCleaned = cleanupValue(
-              styleValue,
-              node.name,
-              node.attributes.width,
-              node.attributes.height,
-            );
-
-            if (styleCleaned) {
-              // @ts-expect-error
-              enableBackgroundDeclaration.data.value = {
-                type: 'Raw',
-                value: styleCleaned,
-              };
-            } else {
-              newStyle.children.remove(enableBackgroundDeclaration);
-            }
+            newStyle.children.remove(enableBackgroundDeclaration);
           }
+
+          writeStyleAttribute(node, newStyle);
+          return;
         }
 
-        if (newStyle?.type === 'DeclarationList') {
-          if (newStyle.children.isEmpty) {
-            delete node.attributes.style;
-          } else {
-            node.attributes.style = csstree.generate(newStyle);
-          }
+        if (isCleanableBox(node)) {
+          cleanupAttribute(node);
+          cleanupStyleDeclaration(node, newStyle, enableBackgroundDeclaration);
         }
+
+        writeStyleAttribute(node, newStyle);
       },
     },
   };
+};
+
+/**
+ * Parse the style attribute and drop all but the last enable-background
+ * declaration.
+ *
+ * @param {import('../lib/types.js').XastElement} node
+ * @returns {{
+ *   newStyle: ?csstree.CssNode,
+ *   enableBackgroundDeclaration: ?csstree.ListItem<csstree.CssNode>,
+ * }}
+ */
+const parseStyleAttribute = (node) => {
+  if (node.attributes.style == null) {
+    return { newStyle: null, enableBackgroundDeclaration: null };
+  }
+
+  const newStyle = csstree.parse(node.attributes.style, {
+    context: 'declarationList',
+  });
+
+  if (newStyle.type !== 'DeclarationList') {
+    return { newStyle, enableBackgroundDeclaration: null };
+  }
+
+  /** @type {csstree.ListItem<csstree.CssNode>[]} */
+  const declarations = [];
+
+  csstree.walk(newStyle, (child, childItem) => {
+    if (
+      child.type === 'Declaration' &&
+      child.property === 'enable-background'
+    ) {
+      declarations.push(childItem);
+    }
+  });
+
+  for (let i = 0; i < declarations.length - 1; i++) {
+    newStyle.children.remove(declarations[i]);
+  }
+
+  const last =
+    declarations.length > 0 ? declarations[declarations.length - 1] : null;
+  return { newStyle, enableBackgroundDeclaration: last };
+};
+
+/**
+ * Write the style attribute back, or remove it when it became empty.
+ *
+ * @param {import('../lib/types.js').XastElement} node
+ * @param {?csstree.CssNode} newStyle
+ */
+const writeStyleAttribute = (node, newStyle) => {
+  if (newStyle?.type !== 'DeclarationList') {
+    return;
+  }
+
+  if (newStyle.children.isEmpty) {
+    delete node.attributes.style;
+  } else {
+    node.attributes.style = csstree.generate(newStyle);
+  }
+};
+
+/**
+ * @param {import('../lib/types.js').XastElement} node
+ * @returns {boolean}
+ */
+const isCleanableBox = (node) => {
+  const hasDimensions =
+    node.attributes.width != null && node.attributes.height != null;
+  const isBoxElement =
+    node.name === 'svg' || node.name === 'mask' || node.name === 'pattern';
+  return isBoxElement && hasDimensions;
+};
+
+/**
+ * @param {import('../lib/types.js').XastElement} node
+ */
+const cleanupAttribute = (node) => {
+  const attrCleaned = cleanupValue(
+    node.attributes['enable-background'],
+    node.name,
+    node.attributes.width,
+    node.attributes.height,
+  );
+
+  if (attrCleaned) {
+    node.attributes['enable-background'] = attrCleaned;
+  } else {
+    delete node.attributes['enable-background'];
+  }
+};
+
+/**
+ * @param {import('../lib/types.js').XastElement} node
+ * @param {?csstree.CssNode} newStyle
+ * @param {?csstree.ListItem<csstree.CssNode>} declaration
+ */
+const cleanupStyleDeclaration = (node, newStyle, declaration) => {
+  if (newStyle?.type !== 'DeclarationList' || !declaration) {
+    return;
+  }
+
+  const styleValue = csstree.generate(
+    // @ts-expect-error
+    declaration.data.value,
+  );
+  const styleCleaned = cleanupValue(
+    styleValue,
+    node.name,
+    node.attributes.width,
+    node.attributes.height,
+  );
+
+  if (styleCleaned) {
+    // @ts-expect-error
+    declaration.data.value = {
+      type: 'Raw',
+      value: styleCleaned,
+    };
+  } else {
+    newStyle.children.remove(declaration);
+  }
 };
 
 /**
