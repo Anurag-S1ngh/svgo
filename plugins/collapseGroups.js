@@ -27,6 +27,92 @@ const hasAnimatedAttr = (node, name) => {
 };
 
 /**
+ * @param {import('../lib/types.js').XastElement} node
+ * @returns {boolean}
+ */
+const hasAnimationChild = (node) =>
+  node.children.some(
+    (child) =>
+      child.type === 'element' && elemsGroups.animation.has(child.name),
+  );
+
+/**
+ * @param {Record<string, string>} newAttrs
+ * @param {string} name
+ * @param {string} value
+ * @returns {boolean} false when the attribute conflicts
+ */
+const mergeAttr = (newAttrs, name, value) => {
+  if (newAttrs[name] == null) {
+    newAttrs[name] = value;
+  } else if (name === 'transform') {
+    newAttrs[name] = value + ' ' + newAttrs[name];
+  } else if (newAttrs[name] === 'inherit') {
+    newAttrs[name] = value;
+  } else if (!inheritableAttrs.has(name) && newAttrs[name] !== value) {
+    return false;
+  }
+  return true;
+};
+
+/**
+ * @param {import('../lib/types.js').XastElement} node
+ * @param {import('../lib/types.js').XastElement} firstChild
+ * @returns {boolean}
+ */
+const canReceiveClipOrMask = (node, firstChild) =>
+  (node.attributes['clip-path'] == null && node.attributes.mask == null) ||
+  (firstChild.name === 'g' &&
+    node.attributes.transform == null &&
+    firstChild.attributes.transform == null);
+
+/**
+ * @param {import('../lib/types.js').XastElement} node
+ * @param {import('../lib/types.js').XastElement} firstChild
+ * @returns {boolean}
+ */
+const canMoveAttrs = (node, firstChild) =>
+  firstChild.attributes.id == null &&
+  (node.attributes.class == null || firstChild.attributes.class == null) &&
+  canReceiveClipOrMask(node, firstChild);
+
+/**
+ * Moves group attributes to the single child element.
+ *
+ * @param {import('../lib/types.js').Stylesheet} stylesheet
+ * @param {import('../lib/types.js').XastElement} node
+ * @param {import('../lib/types.js').XastChild} firstChild
+ * @returns {boolean} false when the group must be preserved as is
+ */
+const moveAttrsToSingleChild = (stylesheet, node, firstChild) => {
+  const nodeHasFilter = !!(
+    node.attributes.filter || computeStyle(stylesheet, node).filter
+  );
+  if (
+    firstChild.type !== 'element' ||
+    nodeHasFilter ||
+    !canMoveAttrs(node, firstChild)
+  ) {
+    return true;
+  }
+  const newChildElemAttrs = { ...firstChild.attributes };
+
+  for (const [name, value] of Object.entries(node.attributes)) {
+    // avoid copying to not conflict with animated attribute
+    if (hasAnimatedAttr(firstChild, name)) {
+      return false;
+    }
+    if (!mergeAttr(newChildElemAttrs, name, value)) {
+      return false;
+    }
+  }
+
+  node.attributes = {};
+  firstChild.attributes = newChildElemAttrs;
+  return true;
+};
+
+/**
  * Collapse useless groups.
  *
  * @example
@@ -66,63 +152,18 @@ export const fn = (root) => {
         // move group attributes to the single child element
         if (
           Object.keys(node.attributes).length !== 0 &&
-          node.children.length === 1
+          node.children.length === 1 &&
+          !moveAttrsToSingleChild(stylesheet, node, node.children[0])
         ) {
-          const firstChild = node.children[0];
-          const nodeHasFilter = !!(
-            node.attributes.filter || computeStyle(stylesheet, node).filter
-          );
-          // TODO untangle this mess
-          if (
-            firstChild.type === 'element' &&
-            firstChild.attributes.id == null &&
-            !nodeHasFilter &&
-            (node.attributes.class == null ||
-              firstChild.attributes.class == null) &&
-            ((node.attributes['clip-path'] == null &&
-              node.attributes.mask == null) ||
-              (firstChild.name === 'g' &&
-                node.attributes.transform == null &&
-                firstChild.attributes.transform == null))
-          ) {
-            const newChildElemAttrs = { ...firstChild.attributes };
-
-            for (const [name, value] of Object.entries(node.attributes)) {
-              // avoid copying to not conflict with animated attribute
-              if (hasAnimatedAttr(firstChild, name)) {
-                return;
-              }
-
-              if (newChildElemAttrs[name] == null) {
-                newChildElemAttrs[name] = value;
-              } else if (name === 'transform') {
-                newChildElemAttrs[name] = value + ' ' + newChildElemAttrs[name];
-              } else if (newChildElemAttrs[name] === 'inherit') {
-                newChildElemAttrs[name] = value;
-              } else if (
-                !inheritableAttrs.has(name) &&
-                newChildElemAttrs[name] !== value
-              ) {
-                return;
-              }
-            }
-
-            node.attributes = {};
-            firstChild.attributes = newChildElemAttrs;
-          }
+          return;
         }
 
         // collapse groups without attributes
         if (Object.keys(node.attributes).length === 0) {
           // animation elements "add" attributes to group
           // group should be preserved
-          for (const child of node.children) {
-            if (
-              child.type === 'element' &&
-              elemsGroups.animation.has(child.name)
-            ) {
-              return;
-            }
+          if (hasAnimationChild(node)) {
+            return;
           }
           // replace current node with all its children
           const index = parentNode.children.indexOf(node);
