@@ -313,8 +313,8 @@ const convertToRelative = (pathData) => {
       start[1] = cursor[1];
     }
 
-    // lineto (x y)
-    else if (command === 'l') {
+    // lineto (x y) and smooth quadratic Bézier curveto (x y)
+    else if (command === 'l' || command === 't') {
       cursor[0] += args[0];
       cursor[1] += args[1];
     } else if (command === 'L') {
@@ -363,8 +363,8 @@ const convertToRelative = (pathData) => {
       cursor[1] += args[5];
     }
 
-    // smooth curveto (x2 y2 x y)
-    else if (command === 's') {
+    // smooth curveto (x2 y2 x y) and quadratic Bézier curveto (x1 y1 x y)
+    else if (command === 's' || command === 'q') {
       cursor[0] += args[2];
       cursor[1] += args[3];
     } else if (command === 'S') {
@@ -379,10 +379,7 @@ const convertToRelative = (pathData) => {
     }
 
     // quadratic Bézier curveto (x1 y1 x y)
-    else if (command === 'q') {
-      cursor[0] += args[2];
-      cursor[1] += args[3];
-    } else if (command === 'Q') {
+    else if (command === 'Q') {
       // Q → q
       command = 'q';
       args[0] -= cursor[0];
@@ -394,10 +391,7 @@ const convertToRelative = (pathData) => {
     }
 
     // smooth quadratic Bézier curveto (x y)
-    else if (command === 't') {
-      cursor[0] += args[0];
-      cursor[1] += args[1];
-    } else if (command === 'T') {
+    else if (command === 'T') {
       // T → t
       command = 't';
       args[0] -= cursor[0];
@@ -439,6 +433,30 @@ const convertToRelative = (pathData) => {
   }
 
   return pathData;
+};
+
+/**
+ * Check whether a cubic curve following the previous item can become a
+ * smooth shorthand.
+ *
+ * @param {any} prev
+ * @param {number[]} data
+ * @returns {boolean}
+ */
+const canCurveBeSmooth = (prev, data) => {
+  if (prev.command === 'c') {
+    return (
+      Math.abs(data[0] - -(prev.args[2] - prev.args[4])) < error &&
+      Math.abs(data[1] - -(prev.args[3] - prev.args[5])) < error
+    );
+  }
+  if (prev.command === 's') {
+    return (
+      Math.abs(data[0] - -(prev.args[0] - prev.args[2])) < error &&
+      Math.abs(data[1] - -(prev.args[1] - prev.args[3])) < error
+    );
+  }
+  return Math.abs(data[0]) < error && Math.abs(data[1]) < error;
 };
 
 /**
@@ -837,32 +855,9 @@ function filters(path, params, { isSafeToUseZ, isSafeToRemove, hasMarkerMid }) {
         // curveto
         if (command === 'c') {
           // c + c → c + s
-          if (
-            prev.command === 'c' &&
-            Math.abs(data[0] - -(prev.args[2] - prev.args[4])) < error &&
-            Math.abs(data[1] - -(prev.args[3] - prev.args[5])) < error
-          ) {
-            command = 's';
-            data = data.slice(2);
-          }
-
           // s + c → s + s
-          else if (
-            prev.command === 's' &&
-            Math.abs(data[0] - -(prev.args[0] - prev.args[2])) < error &&
-            Math.abs(data[1] - -(prev.args[1] - prev.args[3])) < error
-          ) {
-            command = 's';
-            data = data.slice(2);
-          }
-
           // [^cs] + c → [^cs] + s
-          else if (
-            prev.command !== 'c' &&
-            prev.command !== 's' &&
-            Math.abs(data[0]) < error &&
-            Math.abs(data[1]) < error
-          ) {
+          if (canCurveBeSmooth(prev, data)) {
             command = 's';
             data = data.slice(2);
           }
