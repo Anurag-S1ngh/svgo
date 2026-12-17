@@ -403,7 +403,6 @@ function filters(path, params, { isSafeToUseZ, isSafeToRemove, hasMarkerMid }) {
   /** @type {Point | undefined} */
   let prevQControlPoint;
 
-  // state of the item being filtered, shared by the phases below
   /** @type {import('../lib/types.js').PathDataItem} */
   let item;
   let index = 0;
@@ -420,7 +419,6 @@ function filters(path, params, { isSafeToUseZ, isSafeToRemove, hasMarkerMid }) {
   /** @type {number | undefined} */
   let sagitta;
 
-  // state of a curves-to-arc conversion
   /** @type {import('../lib/types.js').PathDataItem} */
   let arc;
   /** @type {import('../lib/types.js').PathDataItem[]} */
@@ -429,7 +427,6 @@ function filters(path, params, { isSafeToUseZ, isSafeToRemove, hasMarkerMid }) {
   let arcCurves = [];
   /** @type {Point} */
   let relCenter = [0, 0];
-  /** @type {Circle} */
   let relCircle = { center: relCenter, radius: 0 };
   let r = 0;
   let angle = 0;
@@ -464,7 +461,7 @@ function filters(path, params, { isSafeToUseZ, isSafeToRemove, hasMarkerMid }) {
       ) {
         r = roundData([circle.radius])[0];
         angle = findArcAngle(sdata, circle);
-        sweep = sdata[5] * sdata[0] - sdata[4] * sdata[1] > 0 ? 1 : 0;
+        sweep = Number(sdata[5] * sdata[0] - sdata[4] * sdata[1] > 0);
         arc = {
           command: 'a',
           args: [r, r, 0, 0, sweep, sdata[4], sdata[5]],
@@ -494,28 +491,18 @@ function filters(path, params, { isSafeToUseZ, isSafeToRemove, hasMarkerMid }) {
           arc.args[5] = arc.coords[0] - arc.base[0];
           // @ts-expect-error
           arc.args[6] = arc.coords[1] - arc.base[1];
-          const prevData = prev.command == 'a' ? prev.sdata : prev.args;
-          const prevAngle = findArcAngle(prevData, {
-            center: [
-              prevData[4] + circle.center[0],
-              prevData[5] + circle.center[1],
-            ],
-            radius: circle.radius,
-          });
-          angle += prevAngle;
-          if (angle > Math.PI) {
-            arc.args[3] = 1;
-          }
+          addPrevAngle(circle);
           hasPrev = 1;
         }
 
         // check if next curves are fitting the arc
         scanNextCurves();
 
-        if ((stringify(output) + suffix).length < stringify(arcCurves).length) {
-          if (!applyArc()) {
-            return false;
-          }
+        if (
+          (stringify(output) + suffix).length < stringify(arcCurves).length &&
+          !applyArc()
+        ) {
+          return false;
         }
       }
       return true;
@@ -731,32 +718,20 @@ function filters(path, params, { isSafeToUseZ, isSafeToRemove, hasMarkerMid }) {
       if (params.curveSmoothShorthands && prev.command) {
         // curveto
         if (command === 'c') {
-          // c + c → c + s
           if (
-            prev.command === 'c' &&
-            Math.abs(data[0] - -(prev.args[2] - prev.args[4])) < error &&
-            Math.abs(data[1] - -(prev.args[3] - prev.args[5])) < error
-          ) {
-            command = 's';
-            data = data.slice(2);
-          }
-
-          // s + c → s + s
-          else if (
-            prev.command === 's' &&
-            Math.abs(data[0] - -(prev.args[0] - prev.args[2])) < error &&
-            Math.abs(data[1] - -(prev.args[1] - prev.args[3])) < error
-          ) {
-            command = 's';
-            data = data.slice(2);
-          }
-
-          // [^cs] + c → [^cs] + s
-          else if (
-            prev.command !== 'c' &&
-            prev.command !== 's' &&
-            Math.abs(data[0]) < error &&
-            Math.abs(data[1]) < error
+            // c + c → c + s
+            (prev.command === 'c' &&
+              Math.abs(data[0] - -(prev.args[2] - prev.args[4])) < error &&
+              Math.abs(data[1] - -(prev.args[3] - prev.args[5])) < error) ||
+            // s + c → s + s
+            (prev.command === 's' &&
+              Math.abs(data[0] - -(prev.args[0] - prev.args[2])) < error &&
+              Math.abs(data[1] - -(prev.args[1] - prev.args[3])) < error) ||
+            // [^cs] + c → [^cs] + s
+            (prev.command !== 'c' &&
+              prev.command !== 's' &&
+              Math.abs(data[0]) < error &&
+              Math.abs(data[1]) < error)
           ) {
             command = 's';
             data = data.slice(2);
@@ -869,12 +844,26 @@ function filters(path, params, { isSafeToUseZ, isSafeToRemove, hasMarkerMid }) {
       // z resets coordinates
       relSubpoint[0] = pathBase[0];
       relSubpoint[1] = pathBase[1];
-      if (prev.command === 'Z' || prev.command === 'z') {
-        return false;
-      }
-      return true;
+      return !(prev.command === 'Z' || prev.command === 'z');
     },
   ];
+
+  /**
+   * Adds the angle of the previous curve to the arc being built.
+   *
+   * @param {Circle} circle
+   */
+  function addPrevAngle(circle) {
+    const prevData = prev.command == 'a' ? prev.sdata : prev.args;
+    const prevAngle = findArcAngle(prevData, {
+      center: [prevData[4] + circle.center[0], prevData[5] + circle.center[1]],
+      radius: circle.radius,
+    });
+    angle += prevAngle;
+    if (angle > Math.PI) {
+      arc.args[3] = 1;
+    }
+  }
 
   /**
    * Checks the next curve against the arc and extends the arc when it fits.
