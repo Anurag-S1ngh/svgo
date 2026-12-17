@@ -54,6 +54,118 @@ const findPrefixedAttrs = (node, prefixes, attr) => {
 };
 
 /**
+ * Records xmlns prefixes declared on the node as XLink or overriding prefixes.
+ *
+ * @param {import('../lib/types.js').XastElement} node
+ * @param {string[]} xlinkPrefixes
+ * @param {string[]} overriddenPrefixes
+ */
+const registerNamespaces = (node, xlinkPrefixes, overriddenPrefixes) => {
+  for (const [key, value] of Object.entries(node.attributes)) {
+    if (!key.startsWith('xmlns:')) {
+      continue;
+    }
+
+    const prefix = key.split(':', 2)[1];
+
+    if (value === XLINK_NAMESPACE) {
+      xlinkPrefixes.push(prefix);
+      continue;
+    }
+
+    if (xlinkPrefixes.includes(prefix)) {
+      overriddenPrefixes.push(prefix);
+    }
+  }
+};
+
+/**
+ * @param {import('../lib/types.js').XastElement} node
+ * @param {string[]} xlinkPrefixes
+ */
+const convertShowAttrs = (node, xlinkPrefixes) => {
+  const showAttrs = findPrefixedAttrs(node, xlinkPrefixes, 'show');
+  let showHandled = node.attributes.target != null;
+  for (let i = showAttrs.length - 1; i >= 0; i--) {
+    const attr = showAttrs[i];
+    const value = node.attributes[attr];
+    const mapping = SHOW_TO_TARGET[value];
+
+    if (showHandled || mapping == null) {
+      delete node.attributes[attr];
+      continue;
+    }
+
+    if (mapping !== elems[node.name]?.defaults?.target) {
+      node.attributes.target = mapping;
+    }
+
+    delete node.attributes[attr];
+    showHandled = true;
+  }
+};
+
+/**
+ * @param {import('../lib/types.js').XastElement} node
+ * @param {string[]} xlinkPrefixes
+ */
+const convertTitleAttrs = (node, xlinkPrefixes) => {
+  const titleAttrs = findPrefixedAttrs(node, xlinkPrefixes, 'title');
+  for (let i = titleAttrs.length - 1; i >= 0; i--) {
+    const attr = titleAttrs[i];
+    const value = node.attributes[attr];
+    const hasTitle = node.children.filter(
+      (child) => child.type === 'element' && child.name === 'title',
+    );
+
+    if (hasTitle.length > 0) {
+      delete node.attributes[attr];
+      continue;
+    }
+
+    /** @type {import('../lib/types.js').XastElement} */
+    const titleTag = {
+      type: 'element',
+      name: 'title',
+      attributes: {},
+      children: [
+        {
+          type: 'text',
+          value,
+        },
+      ],
+    };
+
+    Object.defineProperty(titleTag, 'parentNode', {
+      writable: true,
+      value: node,
+    });
+
+    node.children.unshift(titleTag);
+    delete node.attributes[attr];
+  }
+};
+
+/**
+ * @param {import('../lib/types.js').XastElement} node
+ * @param {string[]} hrefAttrs
+ */
+const convertHrefAttrs = (node, hrefAttrs) => {
+  for (let i = hrefAttrs.length - 1; i >= 0; i--) {
+    const attr = hrefAttrs[i];
+    const value = node.attributes[attr];
+
+    if (node.attributes.href != null) {
+      delete node.attributes[attr];
+      continue;
+    }
+
+    node.attributes.href = value;
+    delete node.attributes[attr];
+  }
+};
+
+/**
  * Removes XLink namespace prefixes and converts references to XLink attributes
  * to the native SVG equivalent.
  *
@@ -92,20 +204,7 @@ export const fn = (_, params) => {
   return {
     element: {
       enter: (node) => {
-        for (const [key, value] of Object.entries(node.attributes)) {
-          if (key.startsWith('xmlns:')) {
-            const prefix = key.split(':', 2)[1];
-
-            if (value === XLINK_NAMESPACE) {
-              xlinkPrefixes.push(prefix);
-              continue;
-            }
-
-            if (xlinkPrefixes.includes(prefix)) {
-              overriddenPrefixes.push(prefix);
-            }
-          }
-        }
+        registerNamespaces(node, xlinkPrefixes, overriddenPrefixes);
 
         if (
           overriddenPrefixes.some((prefix) => xlinkPrefixes.includes(prefix))
@@ -113,60 +212,8 @@ export const fn = (_, params) => {
           return;
         }
 
-        const showAttrs = findPrefixedAttrs(node, xlinkPrefixes, 'show');
-        let showHandled = node.attributes.target != null;
-        for (let i = showAttrs.length - 1; i >= 0; i--) {
-          const attr = showAttrs[i];
-          const value = node.attributes[attr];
-          const mapping = SHOW_TO_TARGET[value];
-
-          if (showHandled || mapping == null) {
-            delete node.attributes[attr];
-            continue;
-          }
-
-          if (mapping !== elems[node.name]?.defaults?.target) {
-            node.attributes.target = mapping;
-          }
-
-          delete node.attributes[attr];
-          showHandled = true;
-        }
-
-        const titleAttrs = findPrefixedAttrs(node, xlinkPrefixes, 'title');
-        for (let i = titleAttrs.length - 1; i >= 0; i--) {
-          const attr = titleAttrs[i];
-          const value = node.attributes[attr];
-          const hasTitle = node.children.filter(
-            (child) => child.type === 'element' && child.name === 'title',
-          );
-
-          if (hasTitle.length > 0) {
-            delete node.attributes[attr];
-            continue;
-          }
-
-          /** @type {import('../lib/types.js').XastElement} */
-          const titleTag = {
-            type: 'element',
-            name: 'title',
-            attributes: {},
-            children: [
-              {
-                type: 'text',
-                value,
-              },
-            ],
-          };
-
-          Object.defineProperty(titleTag, 'parentNode', {
-            writable: true,
-            value: node,
-          });
-
-          node.children.unshift(titleTag);
-          delete node.attributes[attr];
-        }
+        convertShowAttrs(node, xlinkPrefixes);
+        convertTitleAttrs(node, xlinkPrefixes);
 
         const hrefAttrs = findPrefixedAttrs(node, xlinkPrefixes, 'href');
 
@@ -181,18 +228,7 @@ export const fn = (_, params) => {
           return;
         }
 
-        for (let i = hrefAttrs.length - 1; i >= 0; i--) {
-          const attr = hrefAttrs[i];
-          const value = node.attributes[attr];
-
-          if (node.attributes.href != null) {
-            delete node.attributes[attr];
-            continue;
-          }
-
-          node.attributes.href = value;
-          delete node.attributes[attr];
-        }
+        convertHrefAttrs(node, hrefAttrs);
       },
       exit: (node) => {
         for (const [key, value] of Object.entries(node.attributes)) {
