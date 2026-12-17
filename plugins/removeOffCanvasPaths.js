@@ -8,6 +8,113 @@ export const description =
   'removes elements that are drawn outside of the viewBox';
 
 /**
+ * @typedef {{
+ *   top: number,
+ *   right: number,
+ *   bottom: number,
+ *   left: number,
+ *   width: number,
+ *   height: number
+ * }} ViewBoxData
+ */
+
+/**
+ * @param {Record<string, string | undefined>} attributes
+ * @returns {string}
+ */
+const findViewBox = (attributes) => {
+  if (attributes.viewBox != null) {
+    return attributes.viewBox;
+  }
+  if (attributes.height != null && attributes.width != null) {
+    return `0 0 ${attributes.width} ${attributes.height}`;
+  }
+  return '';
+};
+
+/**
+ * @param {Record<string, string | undefined>} attributes
+ * @returns {?ViewBoxData}
+ */
+const parseViewBox = (attributes) => {
+  // remove commas and plus signs, normalize and trim whitespace
+  const viewBox = findViewBox(attributes)
+    .replace(/[,+]|px/g, ' ')
+    .replace(/\s+/g, ' ')
+    .replace(/^\s*|\s*$/g, '');
+  // ensure that the dimensions are 4 values separated by space
+  const m = /^(-?\d*\.?\d+) (-?\d*\.?\d+) (\d*\.?\d+) (\d*\.?\d+)$/.exec(
+    viewBox,
+  );
+  if (m == null) {
+    return null;
+  }
+  const left = Number.parseFloat(m[1]);
+  const top = Number.parseFloat(m[2]);
+  const width = Number.parseFloat(m[3]);
+  const height = Number.parseFloat(m[4]);
+
+  // store the viewBox boundaries
+  return {
+    left,
+    top,
+    right: left + width,
+    bottom: top + height,
+    width,
+    height,
+  };
+};
+
+/**
+ * Consider that an M command within the viewBox is visible.
+ *
+ * @param {ReadonlyArray<import('../lib/types.js').PathDataItem>} pathData
+ * @param {ViewBoxData} viewBoxData
+ * @returns {boolean}
+ */
+const hasVisibleMoveTo = (pathData, viewBoxData) => {
+  for (const pathDataItem of pathData) {
+    if (pathDataItem.command !== 'M') {
+      continue;
+    }
+    const [x, y] = pathDataItem.args;
+    if (
+      x >= viewBoxData.left &&
+      x <= viewBoxData.right &&
+      y >= viewBoxData.top &&
+      y <= viewBoxData.bottom
+    ) {
+      return true;
+    }
+  }
+  return false;
+};
+
+/**
+ * @param {import('../lib/types.js').PathDataItem[]} pathData
+ * @param {ViewBoxData} viewBoxData
+ * @returns {boolean}
+ */
+const isOutsideViewBox = (pathData, viewBoxData) => {
+  if (pathData.length === 2) {
+    // close the path too short for intersects()
+    pathData.push({ command: 'z', args: [] });
+  }
+
+  const { left, top, width, height } = viewBoxData;
+  /** @type {ReadonlyArray<import('../lib/types.js').PathDataItem>} */
+  const viewBoxPathData = [
+    { command: 'M', args: [left, top] },
+    { command: 'h', args: [width] },
+    { command: 'v', args: [height] },
+    { command: 'H', args: [left] },
+    { command: 'z', args: [] },
+  ];
+
+  return intersects(viewBoxPathData, pathData) === false;
+};
+
+/**
  * Remove elements that are drawn outside of the viewBox.
  *
  * @author JoshyPHP
@@ -16,62 +123,18 @@ export const description =
  * @since 1.2.0
  */
 export const fn = () => {
-  /**
-   * @type {?{
-   *   top: number,
-   *   right: number,
-   *   bottom: number,
-   *   left: number,
-   *   width: number,
-   *   height: number
-   * }}
-   */
+  /** @type {?ViewBoxData} */
   let viewBoxData = null;
 
   return {
     element: {
       enter: (node, parentNode) => {
         if (node.name === 'svg' && parentNode.type === 'root') {
-          let viewBox = '';
-          // find viewBox
-          if (node.attributes.viewBox != null) {
-            // remove commas and plus signs, normalize and trim whitespace
-            viewBox = node.attributes.viewBox;
-          } else if (
-            node.attributes.height != null &&
-            node.attributes.width != null
-          ) {
-            viewBox = `0 0 ${node.attributes.width} ${node.attributes.height}`;
-          }
-
-          // parse viewBox
-          // remove commas and plus signs, normalize and trim whitespace
-          viewBox = viewBox
-            .replace(/[,+]|px/g, ' ')
-            .replace(/\s+/g, ' ')
-            .replace(/^\s*|\s*$/g, '');
-          // ensure that the dimensions are 4 values separated by space
-          const m =
-            /^(-?\d*\.?\d+) (-?\d*\.?\d+) (\d*\.?\d+) (\d*\.?\d+)$/.exec(
-              viewBox,
-            );
-          if (m == null) {
+          const parsed = parseViewBox(node.attributes);
+          if (parsed == null) {
             return;
           }
-          const left = Number.parseFloat(m[1]);
-          const top = Number.parseFloat(m[2]);
-          const width = Number.parseFloat(m[3]);
-          const height = Number.parseFloat(m[4]);
-
-          // store the viewBox boundaries
-          viewBoxData = {
-            left,
-            top,
-            right: left + width,
-            bottom: top + height,
-            width,
-            height,
-          };
+          viewBoxData = parsed;
         }
 
         // consider that any item with a transform attribute is visible
@@ -80,49 +143,19 @@ export const fn = () => {
         }
 
         if (
-          node.name === 'path' &&
-          node.attributes.d != null &&
-          viewBoxData != null
+          node.name !== 'path' ||
+          node.attributes.d == null ||
+          viewBoxData == null
         ) {
-          const pathData = parsePathData(node.attributes.d);
+          return;
+        }
 
-          // consider that an M command within the viewBox is visible
-          let visible = false;
-          for (const pathDataItem of pathData) {
-            if (pathDataItem.command === 'M') {
-              const [x, y] = pathDataItem.args;
-              if (
-                x >= viewBoxData.left &&
-                x <= viewBoxData.right &&
-                y >= viewBoxData.top &&
-                y <= viewBoxData.bottom
-              ) {
-                visible = true;
-              }
-            }
-          }
-          if (visible) {
-            return;
-          }
-
-          if (pathData.length === 2) {
-            // close the path too short for intersects()
-            pathData.push({ command: 'z', args: [] });
-          }
-
-          const { left, top, width, height } = viewBoxData;
-          /** @type {ReadonlyArray<import('../lib/types.js').PathDataItem>} */
-          const viewBoxPathData = [
-            { command: 'M', args: [left, top] },
-            { command: 'h', args: [width] },
-            { command: 'v', args: [height] },
-            { command: 'H', args: [left] },
-            { command: 'z', args: [] },
-          ];
-
-          if (intersects(viewBoxPathData, pathData) === false) {
-            detachNodeFromParent(node, parentNode);
-          }
+        const pathData = parsePathData(node.attributes.d);
+        if (hasVisibleMoveTo(pathData, viewBoxData)) {
+          return;
+        }
+        if (isOutsideViewBox(pathData, viewBoxData)) {
+          detachNodeFromParent(node, parentNode);
         }
       },
     },
