@@ -37,6 +37,292 @@ const preservedPseudos = [
 ];
 
 /**
+ * @typedef {{
+ *   node: import('../lib/types.js').XastElement,
+ *   parentNode: import('../lib/types.js').XastParent,
+ *   cssAst: csstree.StyleSheet
+ * }} StyleEntry
+ */
+
+/**
+ * @typedef {{
+ *   node: csstree.Selector,
+ *   item: csstree.ListItem<csstree.CssNode>,
+ *   rule: csstree.Rule,
+ *   matchedElements?: import('../lib/types.js').XastElement[]
+ * }} SelectorEntry
+ */
+
+/**
+ * @param {import('../lib/types.js').XastParent} root
+ * @param {string} selectorText
+ * @returns {import('../lib/types.js').XastElement[] | null} null if the
+ *   selector could not be evaluated.
+ */
+const findMatchedElements = (root, selectorText) => {
+  /** @type {import('../lib/types.js').XastElement[]} */
+  const matchedElements = [];
+  try {
+    for (const node of querySelectorAll(root, selectorText)) {
+      if (node.type === 'element') {
+        matchedElements.push(node);
+      }
+    }
+  } catch {
+    return null;
+  }
+  return matchedElements;
+};
+
+/**
+ * @param {import('../lib/types.js').XastElement} selectedEl
+ * @param {string} property
+ * @param {SelectorEntry[]} selectors
+ */
+const removePresentationAttribute = (selectedEl, property, selectors) => {
+  if (
+    attrsGroups.presentation.has(property) &&
+    !selectors.some((selector) => includesAttrSelector(selector.item, property))
+  ) {
+    delete selectedEl.attributes[property];
+  }
+};
+
+/**
+ * @typedef InlineDeclarationState
+ * @property {csstree.DeclarationList} list
+ * @property {Map<any, any>} items
+ * @property {csstree.ListItem<csstree.CssNode>} first
+ */
+
+/**
+ * @param {csstree.DeclarationList} list
+ * @returns {InlineDeclarationState}
+ */
+const collectInlineDeclarations = (list) => {
+  /** @type {any} */
+  const state = { list, items: new Map() };
+  csstree.walk(list, {
+    visit: 'Declaration',
+    /**
+     * @param {csstree.Declaration} node
+     * @param {csstree.ListItem<csstree.CssNode>} item
+     */
+    enter(node, item) {
+      if (state.first == null) {
+        state.first = item;
+      }
+
+      state.items.set(node.property.toLowerCase(), item);
+    },
+  });
+  return state;
+};
+
+/**
+ * @param {InlineDeclarationState} state
+ * @param {csstree.Declaration} ruleDeclaration
+ */
+const mergeRuleDeclaration = (state, ruleDeclaration) => {
+  const property = ruleDeclaration.property;
+  const matchedItem = state.items.get(property);
+  const ruleDeclarationItem = state.list.children.createItem(ruleDeclaration);
+  if (matchedItem == null) {
+    state.list.children.insert(ruleDeclarationItem, state.first);
+  } else if (
+    matchedItem.data.important !== true &&
+    ruleDeclaration.important === true
+  ) {
+    state.list.children.replace(matchedItem, ruleDeclarationItem);
+    state.items.set(property, ruleDeclarationItem);
+  }
+};
+
+/**
+ * @param {import('../lib/types.js').XastElement} selectedEl
+ * @param {SelectorEntry} selector
+ * @param {SelectorEntry[]} selectors
+ */
+const inlineIntoElement = (selectedEl, selector, selectors) => {
+  const styleDeclarationList = csstree.parse(
+    selectedEl.attributes.style ?? '',
+    {
+      context: 'declarationList',
+      parseValue: false,
+    },
+  );
+  if (styleDeclarationList.type !== 'DeclarationList') {
+    return;
+  }
+  const state = collectInlineDeclarations(styleDeclarationList);
+
+  // merge declarations
+  csstree.walk(selector.rule, {
+    visit: 'Declaration',
+    /** @param {csstree.Declaration} ruleDeclaration */
+    enter(ruleDeclaration) {
+      // existing inline styles have higher priority
+      removePresentationAttribute(
+        selectedEl,
+        ruleDeclaration.property,
+        selectors,
+      );
+      mergeRuleDeclaration(state, ruleDeclaration);
+    },
+  });
+
+  const newStyles = csstree.generate(styleDeclarationList);
+  if (newStyles.length !== 0) {
+    selectedEl.attributes.style = newStyles;
+  }
+};
+
+/**
+ * @param {import('../lib/types.js').XastParent} root
+ * @param {SelectorEntry} selector
+ * @param {SelectorEntry[]} selectors
+ * @param {boolean} onlyMatchedOnce
+ * @param {boolean} removeMatchedSelectors
+ */
+const inlineSelector = (
+  root,
+  selector,
+  selectors,
+  onlyMatchedOnce,
+  removeMatchedSelectors,
+) => {
+  const selectorText = csstree.generate(selector.item.data);
+  const matchedElements = findMatchedElements(root, selectorText);
+  if (matchedElements == null || matchedElements.length === 0) {
+    return;
+  }
+
+  // skip selectors that match more than once if option onlyMatchedOnce is enabled
+  if (onlyMatchedOnce && matchedElements.length > 1) {
+    return;
+  }
+
+  // apply <style/> to matched elements
+  for (const selectedEl of matchedElements) {
+    inlineIntoElement(selectedEl, selector, selectors);
+  }
+
+  if (removeMatchedSelectors && selector.rule.prelude.type === 'SelectorList') {
+    // clean up matching simple selectors if option removeMatchedSelectors is enabled
+    selector.rule.prelude.children.remove(selector.item);
+  }
+  selector.matchedElements = matchedElements;
+};
+
+/**
+ * @param {import('../lib/types.js').XastElement} selectedEl
+ * @param {SelectorEntry} selector
+ * @param {SelectorEntry[]} selectors
+ */
+const cleanUpClasses = (selectedEl, selector, selectors) => {
+  const classList = new Set(
+    selectedEl.attributes.class == null
+      ? null
+      : selectedEl.attributes.class.split(' '),
+  );
+
+  for (const child of selector.node.children) {
+    if (
+      child.type === 'ClassSelector' &&
+      !selectors.some((other) =>
+        includesAttrSelector(other.item, 'class', child.name, true),
+      )
+    ) {
+      classList.delete(child.name);
+    }
+  }
+
+  if (classList.size === 0) {
+    delete selectedEl.attributes.class;
+  } else {
+    selectedEl.attributes.class = Array.from(classList).join(' ');
+  }
+};
+
+/**
+ * @param {import('../lib/types.js').XastElement} selectedEl
+ * @param {SelectorEntry} selector
+ * @param {SelectorEntry[]} selectors
+ */
+const cleanUpId = (selectedEl, selector, selectors) => {
+  const firstSubSelector = selector.node.children.first;
+  if (
+    firstSubSelector?.type === 'IdSelector' &&
+    selectedEl.attributes.id === firstSubSelector.name &&
+    !selectors.some((other) =>
+      includesAttrSelector(other.item, 'id', firstSubSelector.name, true),
+    )
+  ) {
+    delete selectedEl.attributes.id;
+  }
+};
+
+/**
+ * @param {SelectorEntry[]} sortedSelectors
+ * @param {SelectorEntry[]} selectors
+ * @param {boolean} onlyMatchedOnce
+ */
+const cleanUpMatchedAttributes = (
+  sortedSelectors,
+  selectors,
+  onlyMatchedOnce,
+) => {
+  for (const selector of sortedSelectors) {
+    if (selector.matchedElements == null) {
+      continue;
+    }
+
+    if (onlyMatchedOnce && selector.matchedElements.length > 1) {
+      // skip selectors that match more than once if option onlyMatchedOnce is enabled
+      continue;
+    }
+
+    for (const selectedEl of selector.matchedElements) {
+      cleanUpClasses(selectedEl, selector, selectors);
+      cleanUpId(selectedEl, selector, selectors);
+    }
+  }
+};
+
+/** @param {StyleEntry} style */
+const updateStyleElement = (style) => {
+  csstree.walk(style.cssAst, {
+    visit: 'Rule',
+    /**
+     * @param {csstree.Rule} node
+     * @param {csstree.ListItem<csstree.CssNode>} item
+     * @param {csstree.List<csstree.CssNode>} list
+     */
+    enter: function (node, item, list) {
+      // clean up <style/> rulesets without any css selectors left
+      if (
+        node.type === 'Rule' &&
+        node.prelude.type === 'SelectorList' &&
+        node.prelude.children.isEmpty
+      ) {
+        list.remove(item);
+      }
+    },
+  });
+
+  if (style.cssAst.children.isEmpty) {
+    // remove empty style element
+    detachNodeFromParent(style.node, style.parentNode);
+  } else {
+    // update style element if any styles left
+    const firstChild = style.node.children[0];
+    if (firstChild.type === 'text' || firstChild.type === 'cdata') {
+      firstChild.value = csstree.generate(style.cssAst);
+    }
+  }
+};
+
+/**
  * Merges styles from style nodes into inline styles.
  *
  * @type {import('../lib/types.js').Plugin<InlineStylesParams>}
@@ -193,117 +479,13 @@ export const fn = (root, params) => {
           .reverse();
 
         for (const selector of sortedSelectors) {
-          // match selectors
-          const selectorText = csstree.generate(selector.item.data);
-          /** @type {import('../lib/types.js').XastElement[]} */
-          const matchedElements = [];
-          try {
-            for (const node of querySelectorAll(root, selectorText)) {
-              if (node.type === 'element') {
-                matchedElements.push(node);
-              }
-            }
-          } catch {
-            continue;
-          }
-          // nothing selected
-          if (matchedElements.length === 0) {
-            continue;
-          }
-
-          // apply styles to matched elements
-          // skip selectors that match more than once if option onlyMatchedOnce is enabled
-          if (onlyMatchedOnce && matchedElements.length > 1) {
-            continue;
-          }
-
-          // apply <style/> to matched elements
-          for (const selectedEl of matchedElements) {
-            const styleDeclarationList = csstree.parse(
-              selectedEl.attributes.style ?? '',
-              {
-                context: 'declarationList',
-                parseValue: false,
-              },
-            );
-            if (styleDeclarationList.type !== 'DeclarationList') {
-              continue;
-            }
-            const styleDeclarationItems = new Map();
-
-            /** @type {csstree.ListItem<csstree.CssNode>} */
-            let firstListItem;
-
-            csstree.walk(styleDeclarationList, {
-              visit: 'Declaration',
-              /**
-               * @param {csstree.Declaration} node
-               * @param {csstree.ListItem<csstree.CssNode>} item
-               */
-              enter(node, item) {
-                if (firstListItem == null) {
-                  firstListItem = item;
-                }
-
-                styleDeclarationItems.set(node.property.toLowerCase(), item);
-              },
-            });
-            // merge declarations
-            csstree.walk(selector.rule, {
-              visit: 'Declaration',
-              /** @param {csstree.Declaration} ruleDeclaration */
-              enter(ruleDeclaration) {
-                // existing inline styles have higher priority
-                // no inline styles, external styles,                                    external styles used
-                // inline styles,    external styles same   priority as inline styles,   inline   styles used
-                // inline styles,    external styles higher priority than inline styles, external styles used
-                const property = ruleDeclaration.property;
-
-                if (
-                  attrsGroups.presentation.has(property) &&
-                  !selectors.some((selector) =>
-                    includesAttrSelector(selector.item, property),
-                  )
-                ) {
-                  delete selectedEl.attributes[property];
-                }
-
-                const matchedItem = styleDeclarationItems.get(property);
-                const ruleDeclarationItem =
-                  styleDeclarationList.children.createItem(ruleDeclaration);
-                if (matchedItem == null) {
-                  styleDeclarationList.children.insert(
-                    ruleDeclarationItem,
-                    firstListItem,
-                  );
-                } else if (
-                  matchedItem.data.important !== true &&
-                  ruleDeclaration.important === true
-                ) {
-                  styleDeclarationList.children.replace(
-                    matchedItem,
-                    ruleDeclarationItem,
-                  );
-                  styleDeclarationItems.set(property, ruleDeclarationItem);
-                }
-              },
-            });
-
-            const newStyles = csstree.generate(styleDeclarationList);
-            if (newStyles.length !== 0) {
-              selectedEl.attributes.style = newStyles;
-            }
-          }
-
-          if (
-            removeMatchedSelectors &&
-            matchedElements.length !== 0 &&
-            selector.rule.prelude.type === 'SelectorList'
-          ) {
-            // clean up matching simple selectors if option removeMatchedSelectors is enabled
-            selector.rule.prelude.children.remove(selector.item);
-          }
-          selector.matchedElements = matchedElements;
+          inlineSelector(
+            root,
+            selector,
+            selectors,
+            onlyMatchedOnce,
+            removeMatchedSelectors,
+          );
         }
 
         // no further processing required
@@ -311,96 +493,10 @@ export const fn = (root, params) => {
           return;
         }
 
-        // clean up matched class + ID attribute values
-        for (const selector of sortedSelectors) {
-          if (selector.matchedElements == null) {
-            continue;
-          }
-
-          if (onlyMatchedOnce && selector.matchedElements.length > 1) {
-            // skip selectors that match more than once if option onlyMatchedOnce is enabled
-            continue;
-          }
-
-          for (const selectedEl of selector.matchedElements) {
-            // class
-            const classList = new Set(
-              selectedEl.attributes.class == null
-                ? null
-                : selectedEl.attributes.class.split(' '),
-            );
-
-            for (const child of selector.node.children) {
-              if (
-                child.type === 'ClassSelector' &&
-                !selectors.some((selector) =>
-                  includesAttrSelector(
-                    selector.item,
-                    'class',
-                    child.name,
-                    true,
-                  ),
-                )
-              ) {
-                classList.delete(child.name);
-              }
-            }
-
-            if (classList.size === 0) {
-              delete selectedEl.attributes.class;
-            } else {
-              selectedEl.attributes.class = Array.from(classList).join(' ');
-            }
-
-            // ID
-            const firstSubSelector = selector.node.children.first;
-            if (
-              firstSubSelector?.type === 'IdSelector' &&
-              selectedEl.attributes.id === firstSubSelector.name &&
-              !selectors.some((selector) =>
-                includesAttrSelector(
-                  selector.item,
-                  'id',
-                  firstSubSelector.name,
-                  true,
-                ),
-              )
-            ) {
-              delete selectedEl.attributes.id;
-            }
-          }
-        }
+        cleanUpMatchedAttributes(sortedSelectors, selectors, onlyMatchedOnce);
 
         for (const style of styles) {
-          csstree.walk(style.cssAst, {
-            visit: 'Rule',
-            /**
-             * @param {csstree.Rule} node
-             * @param {csstree.ListItem<csstree.CssNode>} item
-             * @param {csstree.List<csstree.CssNode>} list
-             */
-            enter: function (node, item, list) {
-              // clean up <style/> rulesets without any css selectors left
-              if (
-                node.type === 'Rule' &&
-                node.prelude.type === 'SelectorList' &&
-                node.prelude.children.isEmpty
-              ) {
-                list.remove(item);
-              }
-            },
-          });
-
-          if (style.cssAst.children.isEmpty) {
-            // remove empty style element
-            detachNodeFromParent(style.node, style.parentNode);
-          } else {
-            // update style element if any styles left
-            const firstChild = style.node.children[0];
-            if (firstChild.type === 'text' || firstChild.type === 'cdata') {
-              firstChild.value = csstree.generate(style.cssAst);
-            }
-          }
+          updateStyleElement(style);
         }
       },
     },
