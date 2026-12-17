@@ -172,6 +172,185 @@ const transformRelativePoint = (matrix, x, y) => {
 };
 
 /**
+ * @typedef {(
+ *   matrix: ReadonlyArray<number>,
+ *   cursor: [number, number],
+ *   start: [number, number],
+ *   args: number[],
+ * ) => void} SegmentHandler
+ */
+
+/**
+ * @param {(matrix: ReadonlyArray<number>, x: number, y: number) => [number, number]} transformPoint
+ * @param {ReadonlyArray<number>} matrix
+ * @param {number[]} args
+ * @param {number} count
+ * @param {number} offset
+ */
+const transformPairs = (transformPoint, matrix, args, count, offset = 0) => {
+  for (let i = offset; i < offset + count; i += 2) {
+    const [x, y] = transformPoint(matrix, args[i], args[i + 1]);
+    args[i] = x;
+    args[i + 1] = y;
+  }
+};
+
+/**
+ * @param {[number, number]} cursor
+ * @param {number[]} args
+ * @param {number} index
+ */
+const setCursor = (cursor, args, index) => {
+  cursor[0] = args[index];
+  cursor[1] = args[index + 1];
+};
+
+/**
+ * @param {[number, number]} cursor
+ * @param {number[]} args
+ * @param {number} index
+ */
+const moveCursor = (cursor, args, index) => {
+  cursor[0] += args[index];
+  cursor[1] += args[index + 1];
+};
+
+/**
+ * @param {[number, number]} start
+ * @param {[number, number]} cursor
+ */
+const markStart = (start, cursor) => {
+  start[0] = cursor[0];
+  start[1] = cursor[1];
+};
+
+/**
+ * @param {number} count number of coordinates in the segment
+ * @returns {SegmentHandler}
+ */
+const absoluteSegment = (count) => (matrix, cursor, start, args) => {
+  setCursor(cursor, args, count - 2);
+  transformPairs(transformAbsolutePoint, matrix, args, count);
+};
+
+/**
+ * @param {number} count number of coordinates in the segment
+ * @returns {SegmentHandler}
+ */
+const relativeSegment = (count) => (matrix, cursor, start, args) => {
+  moveCursor(cursor, args, count - 2);
+  transformPairs(transformRelativePoint, matrix, args, count);
+};
+
+/** @type {SegmentHandler} */
+const absoluteMoveTo = (matrix, cursor, start, args) => {
+  setCursor(cursor, args, 0);
+  markStart(start, cursor);
+  transformPairs(transformAbsolutePoint, matrix, args, 2);
+};
+
+/** @type {SegmentHandler} */
+const relativeMoveTo = (matrix, cursor, start, args) => {
+  moveCursor(cursor, args, 0);
+  markStart(start, cursor);
+  transformPairs(transformRelativePoint, matrix, args, 2);
+};
+
+/**
+ * reduce number of digits in rotation angle
+ *
+ * @param {number[]} args
+ */
+const reduceArcRotation = (args) => {
+  if (Math.abs(args[2]) <= 80) {
+    return;
+  }
+  const a = args[0];
+  const rotation = args[2];
+  args[0] = args[1];
+  args[1] = a;
+  args[2] = rotation + (rotation > 0 ? -90 : 90);
+};
+
+/** @type {SegmentHandler} */
+const absoluteArc = (matrix, cursor, start, args) => {
+  transformArc(cursor, args, matrix);
+  setCursor(cursor, args, 5);
+  reduceArcRotation(args);
+  transformPairs(transformAbsolutePoint, matrix, args, 2, 5);
+};
+
+/** @type {SegmentHandler} */
+const relativeArc = (matrix, cursor, start, args) => {
+  transformArc([0, 0], args, matrix);
+  moveCursor(cursor, args, 5);
+  reduceArcRotation(args);
+  transformPairs(transformRelativePoint, matrix, args, 2, 5);
+};
+
+/** @type {SegmentHandler} */
+const closePath = (matrix, cursor, start) => {
+  setCursor(cursor, start, 0);
+};
+
+/** @type {Map<string, SegmentHandler>} */
+const segmentHandlers = new Map([
+  ['M', absoluteMoveTo],
+  ['m', relativeMoveTo],
+  ['L', absoluteSegment(2)],
+  ['l', relativeSegment(2)],
+  ['C', absoluteSegment(6)],
+  ['c', relativeSegment(6)],
+  ['S', absoluteSegment(4)],
+  ['s', relativeSegment(4)],
+  ['Q', absoluteSegment(4)],
+  ['q', relativeSegment(4)],
+  ['T', absoluteSegment(2)],
+  ['t', relativeSegment(2)],
+  ['A', absoluteArc],
+  ['a', relativeArc],
+  ['z', closePath],
+  ['Z', closePath],
+]);
+
+/**
+ * horizontal and vertical lineto are converted to lineto
+ * to handle two-dimensional transforms
+ *
+ * @type {Map<string, [import('../lib/types.js').PathDataCommand, (args: number[], cursor: [number, number]) => number[]]>}
+ */
+const lineNormalizers = new Map([
+  ['H', ['L', (args, cursor) => [args[0], cursor[1]]]],
+  ['h', ['l', (args) => [args[0], 0]]],
+  ['V', ['L', (args, cursor) => [cursor[0], args[0]]]],
+  ['v', ['l', (args) => [0, args[0]]]],
+]);
+
+/**
+ * @param {ReadonlyArray<number>} matrix
+ * @param {[number, number]} cursor
+ * @param {[number, number]} start
+ * @param {import('../lib/types.js').PathDataItem} pathItem
+ */
+const applyMatrixToPathItem = (matrix, cursor, start, pathItem) => {
+  let { command, args } = pathItem;
+
+  const normalizer = lineNormalizers.get(command);
+  if (normalizer) {
+    command = normalizer[0];
+    args = normalizer[1](args, cursor);
+  }
+
+  const handler = segmentHandlers.get(command);
+  if (handler) {
+    handler(matrix, cursor, start, args);
+  }
+
+  pathItem.command = command;
+  pathItem.args = args;
+};
+
+/**
  * @param {ReadonlyArray<import('../lib/types.js').PathDataItem>} pathData
  * @param {ReadonlyArray<number>} matrix
  */
@@ -182,195 +361,6 @@ const applyMatrixToPathData = (pathData, matrix) => {
   const cursor = [0, 0];
 
   for (const pathItem of pathData) {
-    let { command, args } = pathItem;
-
-    // moveto (x y)
-    if (command === 'M') {
-      cursor[0] = args[0];
-      cursor[1] = args[1];
-      start[0] = cursor[0];
-      start[1] = cursor[1];
-      const [x, y] = transformAbsolutePoint(matrix, args[0], args[1]);
-      args[0] = x;
-      args[1] = y;
-    }
-    if (command === 'm') {
-      cursor[0] += args[0];
-      cursor[1] += args[1];
-      start[0] = cursor[0];
-      start[1] = cursor[1];
-      const [x, y] = transformRelativePoint(matrix, args[0], args[1]);
-      args[0] = x;
-      args[1] = y;
-    }
-
-    // horizontal lineto (x)
-    // convert to lineto to handle two-dimensional transforms
-    if (command === 'H') {
-      command = 'L';
-      args = [args[0], cursor[1]];
-    }
-    if (command === 'h') {
-      command = 'l';
-      args = [args[0], 0];
-    }
-
-    // vertical lineto (y)
-    // convert to lineto to handle two-dimensional transforms
-    if (command === 'V') {
-      command = 'L';
-      args = [cursor[0], args[0]];
-    }
-    if (command === 'v') {
-      command = 'l';
-      args = [0, args[0]];
-    }
-
-    // lineto (x y)
-    if (command === 'L') {
-      cursor[0] = args[0];
-      cursor[1] = args[1];
-      const [x, y] = transformAbsolutePoint(matrix, args[0], args[1]);
-      args[0] = x;
-      args[1] = y;
-    }
-    if (command === 'l') {
-      cursor[0] += args[0];
-      cursor[1] += args[1];
-      const [x, y] = transformRelativePoint(matrix, args[0], args[1]);
-      args[0] = x;
-      args[1] = y;
-    }
-
-    // curveto (x1 y1 x2 y2 x y)
-    if (command === 'C') {
-      cursor[0] = args[4];
-      cursor[1] = args[5];
-      const [x1, y1] = transformAbsolutePoint(matrix, args[0], args[1]);
-      const [x2, y2] = transformAbsolutePoint(matrix, args[2], args[3]);
-      const [x, y] = transformAbsolutePoint(matrix, args[4], args[5]);
-      args[0] = x1;
-      args[1] = y1;
-      args[2] = x2;
-      args[3] = y2;
-      args[4] = x;
-      args[5] = y;
-    }
-    if (command === 'c') {
-      cursor[0] += args[4];
-      cursor[1] += args[5];
-      const [x1, y1] = transformRelativePoint(matrix, args[0], args[1]);
-      const [x2, y2] = transformRelativePoint(matrix, args[2], args[3]);
-      const [x, y] = transformRelativePoint(matrix, args[4], args[5]);
-      args[0] = x1;
-      args[1] = y1;
-      args[2] = x2;
-      args[3] = y2;
-      args[4] = x;
-      args[5] = y;
-    }
-
-    // smooth curveto (x2 y2 x y)
-    if (command === 'S') {
-      cursor[0] = args[2];
-      cursor[1] = args[3];
-      const [x2, y2] = transformAbsolutePoint(matrix, args[0], args[1]);
-      const [x, y] = transformAbsolutePoint(matrix, args[2], args[3]);
-      args[0] = x2;
-      args[1] = y2;
-      args[2] = x;
-      args[3] = y;
-    }
-    if (command === 's') {
-      cursor[0] += args[2];
-      cursor[1] += args[3];
-      const [x2, y2] = transformRelativePoint(matrix, args[0], args[1]);
-      const [x, y] = transformRelativePoint(matrix, args[2], args[3]);
-      args[0] = x2;
-      args[1] = y2;
-      args[2] = x;
-      args[3] = y;
-    }
-
-    // quadratic Bézier curveto (x1 y1 x y)
-    if (command === 'Q') {
-      cursor[0] = args[2];
-      cursor[1] = args[3];
-      const [x1, y1] = transformAbsolutePoint(matrix, args[0], args[1]);
-      const [x, y] = transformAbsolutePoint(matrix, args[2], args[3]);
-      args[0] = x1;
-      args[1] = y1;
-      args[2] = x;
-      args[3] = y;
-    }
-    if (command === 'q') {
-      cursor[0] += args[2];
-      cursor[1] += args[3];
-      const [x1, y1] = transformRelativePoint(matrix, args[0], args[1]);
-      const [x, y] = transformRelativePoint(matrix, args[2], args[3]);
-      args[0] = x1;
-      args[1] = y1;
-      args[2] = x;
-      args[3] = y;
-    }
-
-    // smooth quadratic Bézier curveto (x y)
-    if (command === 'T') {
-      cursor[0] = args[0];
-      cursor[1] = args[1];
-      const [x, y] = transformAbsolutePoint(matrix, args[0], args[1]);
-      args[0] = x;
-      args[1] = y;
-    }
-    if (command === 't') {
-      cursor[0] += args[0];
-      cursor[1] += args[1];
-      const [x, y] = transformRelativePoint(matrix, args[0], args[1]);
-      args[0] = x;
-      args[1] = y;
-    }
-
-    // elliptical arc (rx ry x-axis-rotation large-arc-flag sweep-flag x y)
-    if (command === 'A') {
-      transformArc(cursor, args, matrix);
-      cursor[0] = args[5];
-      cursor[1] = args[6];
-      // reduce number of digits in rotation angle
-      if (Math.abs(args[2]) > 80) {
-        const a = args[0];
-        const rotation = args[2];
-        args[0] = args[1];
-        args[1] = a;
-        args[2] = rotation + (rotation > 0 ? -90 : 90);
-      }
-      const [x, y] = transformAbsolutePoint(matrix, args[5], args[6]);
-      args[5] = x;
-      args[6] = y;
-    }
-    if (command === 'a') {
-      transformArc([0, 0], args, matrix);
-      cursor[0] += args[5];
-      cursor[1] += args[6];
-      // reduce number of digits in rotation angle
-      if (Math.abs(args[2]) > 80) {
-        const a = args[0];
-        const rotation = args[2];
-        args[0] = args[1];
-        args[1] = a;
-        args[2] = rotation + (rotation > 0 ? -90 : 90);
-      }
-      const [x, y] = transformRelativePoint(matrix, args[5], args[6]);
-      args[5] = x;
-      args[6] = y;
-    }
-
-    // closepath
-    if (command === 'z' || command === 'Z') {
-      cursor[0] = start[0];
-      cursor[1] = start[1];
-    }
-
-    pathItem.command = command;
-    pathItem.args = args;
+    applyMatrixToPathItem(matrix, cursor, start, pathItem);
   }
 };
