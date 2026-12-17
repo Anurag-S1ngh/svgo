@@ -57,50 +57,14 @@ export const fn = (_root, params) => {
     const roundedList = [];
 
     for (const elem of lists.split(regSeparator)) {
-      const match = elem.match(regNumericValues);
-      const matchNew = elem.match(/new/);
-
-      // if attribute value matches regNumericValues
-      if (match) {
-        // round it to the fixed precision
-        let num = Number(Number(match[1]).toFixed(floatPrecision));
-        /** @type {any} */
-        const matchedUnit = match[3] || '';
-        /** @type {'' | keyof typeof absoluteLengths} */
-        let units = matchedUnit;
-
-        // convert absolute values to pixels
-        if (convertToPx && units && units in absoluteLengths) {
-          const pxNum = Number(
-            (absoluteLengths[units] * Number(match[1])).toFixed(floatPrecision),
-          );
-
-          if (pxNum.toString().length < match[0].length) {
-            num = pxNum;
-            units = 'px';
-          }
-        }
-
-        // and remove leading zero
-        let str;
-        if (leadingZero) {
-          str = removeLeadingZero(num);
-        } else {
-          str = num.toString();
-        }
-
-        // remove default 'px' units
-        if (defaultPx && units === 'px') {
-          units = '';
-        }
-
-        roundedList.push(str + units);
-      }
-      // if attribute value is "new"(only enable-background).
-      else if (matchNew) {
-        roundedList.push('new');
-      } else if (elem) {
-        roundedList.push(elem);
+      const rounded = roundElement(elem, {
+        floatPrecision,
+        leadingZero,
+        defaultPx,
+        convertToPx,
+      });
+      if (rounded != null) {
+        roundedList.push(rounded);
       }
     }
 
@@ -110,42 +74,81 @@ export const fn = (_root, params) => {
   return {
     element: {
       enter: (node) => {
-        if (node.attributes.points != null) {
-          node.attributes.points = roundValues(node.attributes.points);
-        }
-
-        if (node.attributes['enable-background'] != null) {
-          node.attributes['enable-background'] = roundValues(
-            node.attributes['enable-background'],
-          );
-        }
-
-        if (node.attributes.viewBox != null) {
-          node.attributes.viewBox = roundValues(node.attributes.viewBox);
-        }
-
-        if (node.attributes['stroke-dasharray'] != null) {
-          node.attributes['stroke-dasharray'] = roundValues(
-            node.attributes['stroke-dasharray'],
-          );
-        }
-
-        if (node.attributes.dx != null) {
-          node.attributes.dx = roundValues(node.attributes.dx);
-        }
-
-        if (node.attributes.dy != null) {
-          node.attributes.dy = roundValues(node.attributes.dy);
-        }
-
-        if (node.attributes.x != null) {
-          node.attributes.x = roundValues(node.attributes.x);
-        }
-
-        if (node.attributes.y != null) {
-          node.attributes.y = roundValues(node.attributes.y);
+        for (const attrName of roundedAttributes) {
+          if (node.attributes[attrName] != null) {
+            node.attributes[attrName] = roundValues(node.attributes[attrName]);
+          }
         }
       },
     },
   };
+};
+
+const roundedAttributes = [
+  'points',
+  'enable-background',
+  'viewBox',
+  'stroke-dasharray',
+  'dx',
+  'dy',
+  'x',
+  'y',
+];
+
+/**
+ * @param {RegExpMatchArray} match
+ * @param {Required<CleanupListOfValuesParams>} options
+ * @returns {string}
+ */
+const roundNumericMatch = (match, options) => {
+  const { floatPrecision, leadingZero, defaultPx, convertToPx } = options;
+  // round it to the fixed precision
+  let num = Number(Number(match[1]).toFixed(floatPrecision));
+  /** @type {any} */
+  const matchedUnit = match[3] || '';
+  /** @type {'' | keyof typeof absoluteLengths} */
+  let units = matchedUnit;
+
+  // convert absolute values to pixels
+  if (convertToPx && units && units in absoluteLengths) {
+    const pxNum = Number(
+      (absoluteLengths[units] * Number(match[1])).toFixed(floatPrecision),
+    );
+
+    if (pxNum.toString().length < match[0].length) {
+      num = pxNum;
+      units = 'px';
+    }
+  }
+
+  // and remove leading zero
+  const str = leadingZero ? removeLeadingZero(num) : num.toString();
+
+  // remove default 'px' units
+  if (defaultPx && units === 'px') {
+    units = '';
+  }
+
+  return str + units;
+};
+
+/**
+ * @param {string} elem
+ * @param {Required<CleanupListOfValuesParams>} options
+ * @returns {string | undefined} value to keep, or undefined to drop
+ */
+const roundElement = (elem, options) => {
+  const match = elem.match(regNumericValues);
+  // if attribute value matches regNumericValues
+  if (match) {
+    return roundNumericMatch(match, options);
+  }
+  // if attribute value is "new"(only enable-background).
+  if (elem.match(/new/)) {
+    return 'new';
+  }
+  if (elem) {
+    return elem;
+  }
+  return undefined;
 };
