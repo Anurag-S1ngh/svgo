@@ -227,6 +227,51 @@ const createIdGenerator = (isIdPreserved, nodeById, referencesById) => {
 };
 
 /**
+ * @param {Map<string, import('../lib/types.js').XastElement>} nodeById
+ * @param {Map<string, {element: import('../lib/types.js').XastElement, name: string }[]>} referencesById
+ * @param {boolean} minify
+ * @param {(id: string) => boolean} isIdPreserved
+ * @returns {void}
+ */
+const processReferencedIds = (
+  nodeById,
+  referencesById,
+  minify,
+  isIdPreserved,
+) => {
+  const nextId = createIdGenerator(isIdPreserved, nodeById, referencesById);
+  for (const [id, refs] of referencesById) {
+    const node = nodeById.get(id);
+    if (node == null) {
+      continue;
+    }
+    // replace referenced IDs with the minified ones
+    if (minify && isIdPreserved(id) === false) {
+      const currentIdString = nextId();
+      node.attributes.id = currentIdString;
+      for (const { element, name } of refs) {
+        replaceReference(element, name, id, currentIdString);
+      }
+    }
+    // keep referenced node
+    nodeById.delete(id);
+  }
+};
+
+/**
+ * @param {Map<string, import('../lib/types.js').XastElement>} nodeById
+ * @param {(id: string) => boolean} isIdPreserved
+ * @returns {void}
+ */
+const removeUnreferencedIds = (nodeById, isIdPreserved) => {
+  for (const [id, node] of nodeById) {
+    if (isIdPreserved(id) === false) {
+      delete node.attributes.id;
+    }
+  }
+};
+
+/**
  * Remove unused and minify used IDs (only if there are no `<style>` or
  * `<script>` nodes).
  *
@@ -282,34 +327,10 @@ export const fn = (_root, params) => {
          */
         const isIdPreserved = (id) =>
           preserveIds.has(id) || hasStringPrefix(id, preserveIdPrefixes);
-        const nextId = createIdGenerator(
-          isIdPreserved,
-          nodeById,
-          referencesById,
-        );
-        for (const [id, refs] of referencesById) {
-          const node = nodeById.get(id);
-          if (node == null) {
-            continue;
-          }
-          // replace referenced IDs with the minified ones
-          if (minify && isIdPreserved(id) === false) {
-            const currentIdString = nextId();
-            node.attributes.id = currentIdString;
-            for (const { element, name } of refs) {
-              replaceReference(element, name, id, currentIdString);
-            }
-          }
-          // keep referenced node
-          nodeById.delete(id);
-        }
+        processReferencedIds(nodeById, referencesById, minify, isIdPreserved);
         // remove non-referenced IDs attributes from elements
         if (remove) {
-          for (const [id, node] of nodeById) {
-            if (isIdPreserved(id) === false) {
-              delete node.attributes.id;
-            }
-          }
+          removeUnreferencedIds(nodeById, isIdPreserved);
         }
       },
     },
