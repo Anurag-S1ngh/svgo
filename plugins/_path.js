@@ -535,14 +535,23 @@ function midPoint(x1, y1, x2, y2) {
 }
 
 /**
- * @param {boolean} isFirst
+ * @param {Points} points
  * @param {number} value
  * @param {number} current
- * @param {(a: number, b: number) => number} pick
  * @returns {number}
  */
-function mergeExtreme(isFirst, value, current, pick) {
-  return isFirst ? value : pick(value, current);
+function mergeMax(points, value, current) {
+  return points.list.length ? Math.max(value, current) : value;
+}
+
+/**
+ * @param {Points} points
+ * @param {number} value
+ * @param {number} current
+ * @returns {number}
+ */
+function mergeMin(points, value, current) {
+  return points.list.length ? Math.min(value, current) : value;
 }
 
 /**
@@ -553,22 +562,21 @@ function mergeExtreme(isFirst, value, current, pick) {
  * @param {number[]} point
  */
 function addPoint(points, path, point) {
-  const noPoints = !points.list.length;
   if (!path.list.length || point[1] > path.list[path.maxY][1]) {
     path.maxY = path.list.length;
-    points.maxY = mergeExtreme(noPoints, point[1], points.maxY, Math.max);
+    points.maxY = mergeMax(points, point[1], points.maxY);
   }
   if (!path.list.length || point[0] > path.list[path.maxX][0]) {
     path.maxX = path.list.length;
-    points.maxX = mergeExtreme(noPoints, point[0], points.maxX, Math.max);
+    points.maxX = mergeMax(points, point[0], points.maxX);
   }
   if (!path.list.length || point[1] < path.list[path.minY][1]) {
     path.minY = path.list.length;
-    points.minY = mergeExtreme(noPoints, point[1], points.minY, Math.min);
+    points.minY = mergeMin(points, point[1], points.minY);
   }
   if (!path.list.length || point[0] < path.list[path.minX][0]) {
     path.minX = path.list.length;
-    points.minX = mergeExtreme(noPoints, point[0], points.minX, Math.min);
+    points.minX = mergeMin(points, point[0], points.minX);
   }
   path.list.push(point);
 }
