@@ -207,13 +207,7 @@ const convertToShorts = (transforms, params) => {
 
     // convert matrix to the short aliases
     if (params.matrixToTransform && transform.name === 'matrix') {
-      const decomposed = matrixToTransform(transform, params);
-      if (
-        js2transform(decomposed, params).length <=
-        js2transform([transform], params).length
-      ) {
-        transforms.splice(i, 1, ...decomposed);
-      }
+      convertMatrixAt(transforms, i, transform, params);
       transform = transforms[i];
     }
 
@@ -221,38 +215,12 @@ const convertToShorts = (transforms, params) => {
     // 12.754997 → 12.755
     roundTransform(transform, params);
 
-    // convert long translate transform notation to the shorts one
-    // translate(10 0) → translate(10)
-    if (
-      params.shortTranslate &&
-      transform.name === 'translate' &&
-      transform.data.length === 2 &&
-      !transform.data[1]
-    ) {
-      transform.data.pop();
-    }
-
-    // convert long scale transform notation to the shorts one
-    // scale(2 2) → scale(2)
-    if (
-      params.shortScale &&
-      transform.name === 'scale' &&
-      transform.data.length === 2 &&
-      transform.data[0] === transform.data[1]
-    ) {
-      transform.data.pop();
-    }
+    shortenTranslate(transform, params);
+    shortenScale(transform, params);
 
     // convert long rotate transform notation to the short one
     // translate(cx cy) rotate(a) translate(-cx -cy) → rotate(a cx cy)
-    if (
-      params.shortRotate &&
-      transforms[i - 2]?.name === 'translate' &&
-      transforms[i - 1].name === 'rotate' &&
-      transforms[i].name === 'translate' &&
-      transforms[i - 2].data[0] === -transforms[i].data[0] &&
-      transforms[i - 2].data[1] === -transforms[i].data[1]
-    ) {
+    if (canCollapseRotate(transforms, i, params)) {
       transforms.splice(i - 2, 3, {
         name: 'rotate',
         data: [
@@ -268,6 +236,79 @@ const convertToShorts = (transforms, params) => {
   }
 
   return transforms;
+};
+
+/**
+ * Replace a matrix with its decomposition when that is not longer.
+ *
+ * @param {TransformItem[]} transforms
+ * @param {number} i
+ * @param {TransformItem} transform
+ * @param {TransformParams} params
+ */
+const convertMatrixAt = (transforms, i, transform, params) => {
+  const decomposed = matrixToTransform(transform, params);
+  if (
+    js2transform(decomposed, params).length <=
+    js2transform([transform], params).length
+  ) {
+    transforms.splice(i, 1, ...decomposed);
+  }
+};
+
+/**
+ * Convert long translate transform notation to the shorts one.
+ * translate(10 0) → translate(10)
+ *
+ * @param {TransformItem} transform
+ * @param {TransformParams} params
+ */
+const shortenTranslate = (transform, params) => {
+  if (
+    params.shortTranslate &&
+    transform.name === 'translate' &&
+    transform.data.length === 2 &&
+    !transform.data[1]
+  ) {
+    transform.data.pop();
+  }
+};
+
+/**
+ * Convert long scale transform notation to the shorts one.
+ * scale(2 2) → scale(2)
+ *
+ * @param {TransformItem} transform
+ * @param {TransformParams} params
+ */
+const shortenScale = (transform, params) => {
+  if (
+    params.shortScale &&
+    transform.name === 'scale' &&
+    transform.data.length === 2 &&
+    transform.data[0] === transform.data[1]
+  ) {
+    transform.data.pop();
+  }
+};
+
+/**
+ * Check for translate(cx cy) rotate(a) translate(-cx -cy) ending at index i.
+ *
+ * @param {TransformItem[]} transforms
+ * @param {number} i
+ * @param {TransformParams} params
+ * @returns {boolean}
+ */
+const canCollapseRotate = (transforms, i, params) => {
+  return !!(
+    params.shortRotate &&
+    transforms[i - 2]?.name === 'translate' &&
+    transforms[i - 1].name === 'rotate' &&
+    transforms[i].name === 'translate' &&
+    transforms[i - 2].data[0] === -transforms[i].data[0] &&
+    transforms[i - 2].data[1] === -transforms[i].data[1]
+  );
 };
 
 /**
