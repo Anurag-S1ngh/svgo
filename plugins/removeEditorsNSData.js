@@ -11,6 +11,49 @@ export const description =
   'removes editors namespaces, elements and attributes';
 
 /**
+ * @param {string} qualifiedName
+ * @param {string[]} prefixes
+ * @returns {boolean}
+ */
+const hasEditorPrefix = (qualifiedName, prefixes) => {
+  if (!qualifiedName.includes(':')) {
+    return false;
+  }
+  const [prefix] = qualifiedName.split(':');
+  return prefixes.includes(prefix);
+};
+
+/**
+ * @param {import('../lib/types.js').XastElement} node
+ * @param {string[]} namespaces
+ * @param {string[]} prefixes
+ */
+const collectPrefixes = (node, namespaces, prefixes) => {
+  for (const [name, value] of Object.entries(node.attributes)) {
+    if (name.startsWith('xmlns:') && namespaces.includes(value)) {
+      prefixes.push(name.slice('xmlns:'.length));
+      // <svg xmlns:sodipodi="">
+      delete node.attributes[name];
+    }
+  }
+};
+
+/**
+ * remove editor attributes, for example
+ * <* sodipodi:*="">
+ *
+ * @param {import('../lib/types.js').XastElement} node
+ * @param {string[]} prefixes
+ */
+const removeEditorAttributes = (node, prefixes) => {
+  for (const name of Object.keys(node.attributes)) {
+    if (hasEditorPrefix(name, prefixes)) {
+      delete node.attributes[name];
+    }
+  }
+};
+
+/**
  * Remove editors namespaces, elements and attributes.
  *
  * @example
@@ -35,31 +78,13 @@ export const fn = (_root, params) => {
       enter: (node, parentNode) => {
         // collect namespace prefixes from svg element
         if (node.name === 'svg') {
-          for (const [name, value] of Object.entries(node.attributes)) {
-            if (name.startsWith('xmlns:') && namespaces.includes(value)) {
-              prefixes.push(name.slice('xmlns:'.length));
-              // <svg xmlns:sodipodi="">
-              delete node.attributes[name];
-            }
-          }
+          collectPrefixes(node, namespaces, prefixes);
         }
-        // remove editor attributes, for example
-        // <* sodipodi:*="">
-        for (const name of Object.keys(node.attributes)) {
-          if (name.includes(':')) {
-            const [prefix] = name.split(':');
-            if (prefixes.includes(prefix)) {
-              delete node.attributes[name];
-            }
-          }
-        }
+        removeEditorAttributes(node, prefixes);
         // remove editor elements, for example
         // <sodipodi:*>
-        if (node.name.includes(':')) {
-          const [prefix] = node.name.split(':');
-          if (prefixes.includes(prefix)) {
-            detachNodeFromParent(node, parentNode);
-          }
+        if (hasEditorPrefix(node.name, prefixes)) {
+          detachNodeFromParent(node, parentNode);
         }
       },
     },
