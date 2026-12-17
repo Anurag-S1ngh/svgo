@@ -170,6 +170,48 @@ const convertHexToShortName = (val) => {
 };
 
 /**
+ * Convert color name keyword and rgb() to long hex.
+ *
+ * @param {string} value
+ * @param {boolean} names2hex
+ * @param {boolean} rgb2hex
+ * @returns {string}
+ */
+const convertToHex = (value, names2hex, rgb2hex) => {
+  let val = value;
+  if (names2hex) {
+    val = convertNameToHex(val);
+  }
+  if (rgb2hex) {
+    val = convertRgbStringToHex(val);
+  }
+  return val;
+};
+
+/**
+ * Apply case conversion, long hex to short hex and hex to short name.
+ *
+ * @param {string} value
+ * @param {false | 'lower' | 'upper'} convertCase
+ * @param {boolean} shorthex
+ * @param {boolean} shortname
+ * @returns {string}
+ */
+const convertFormat = (value, convertCase, shorthex, shortname) => {
+  let val = value;
+  if (convertCase) {
+    val = convertValueCase(val, convertCase);
+  }
+  if (shorthex) {
+    val = convertLongHexToShort(val);
+  }
+  if (shortname) {
+    val = convertHexToShortName(val);
+  }
+  return val;
+};
+
+/**
  * Convert different colors formats in element attributes to hex.
  *
  * @see https://www.w3.org/TR/SVG11/types.html#DataTypeColor
@@ -215,36 +257,11 @@ export const fn = (_root, params) => {
         for (const [name, value] of Object.entries(node.attributes)) {
           if (colorsProps.has(name)) {
             let val = value;
-
-            // convert colors to currentColor
             if (currentColor && maskCounter === 0) {
               val = convertToCurrentColor(val, currentColor);
             }
-
-            // convert color name keyword to long hex
-            if (names2hex) {
-              val = convertNameToHex(val);
-            }
-
-            // convert rgb() to long hex
-            if (rgb2hex) {
-              val = convertRgbStringToHex(val);
-            }
-
-            if (convertCase) {
-              val = convertValueCase(val, convertCase);
-            }
-
-            // convert long hex to short hex
-            if (shorthex) {
-              val = convertLongHexToShort(val);
-            }
-
-            // convert hex to short name
-            if (shortname) {
-              val = convertHexToShortName(val);
-            }
-
+            val = convertToHex(val, names2hex, rgb2hex);
+            val = convertFormat(val, convertCase, shorthex, shortname);
             node.attributes[name] = val;
           }
         }
