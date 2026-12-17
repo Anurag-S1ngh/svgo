@@ -27,6 +27,41 @@ export const name = 'minifyStyles';
 export const description = 'minifies styles and removes unused styles';
 
 /**
+ * @param {import('../lib/types.js').XastElement} styleNode
+ * @param {import('../lib/types.js').XastParent} styleNodeParent
+ * @param {Omit<MinifyStylesParams, 'usage'>} params
+ * @param {csso.Usage} cssoUsage
+ */
+const minifyStyleElement = (styleNode, styleNodeParent, params, cssoUsage) => {
+  if (
+    styleNode.children[0].type !== 'text' &&
+    styleNode.children[0].type !== 'cdata'
+  ) {
+    return;
+  }
+  const cssText = styleNode.children[0].value;
+  const minified = csso.minify(cssText, {
+    ...params,
+    usage: cssoUsage,
+  }).css;
+
+  if (minified.length === 0) {
+    detachNodeFromParent(styleNode, styleNodeParent);
+    return;
+  }
+
+  // preserve cdata if necessary
+  // TODO split cdata -> text optimization into separate plugin
+  if (cssText.indexOf('>') >= 0 || cssText.indexOf('<') >= 0) {
+    styleNode.children[0].type = 'cdata';
+    styleNode.children[0].value = minified;
+  } else {
+    styleNode.children[0].type = 'text';
+    styleNode.children[0].value = minified;
+  }
+};
+
+/**
  * Minifies styles (<style> element + style attribute) using CSSO.
  *
  * @author strarsis <strarsis@gmail.com>
@@ -116,31 +151,7 @@ export const fn = (_root, { usage, ...params }) => {
         }
         // minify style elements
         for (const [styleNode, styleNodeParent] of styleElements.entries()) {
-          if (
-            styleNode.children[0].type === 'text' ||
-            styleNode.children[0].type === 'cdata'
-          ) {
-            const cssText = styleNode.children[0].value;
-            const minified = csso.minify(cssText, {
-              ...params,
-              usage: cssoUsage,
-            }).css;
-
-            if (minified.length === 0) {
-              detachNodeFromParent(styleNode, styleNodeParent);
-              continue;
-            }
-
-            // preserve cdata if necessary
-            // TODO split cdata -> text optimization into separate plugin
-            if (cssText.indexOf('>') >= 0 || cssText.indexOf('<') >= 0) {
-              styleNode.children[0].type = 'cdata';
-              styleNode.children[0].value = minified;
-            } else {
-              styleNode.children[0].type = 'text';
-              styleNode.children[0].value = minified;
-            }
-          }
+          minifyStyleElement(styleNode, styleNodeParent, params, cssoUsage);
         }
         // minify style attributes
         for (const node of elementsWithStyleAttributes) {
