@@ -93,6 +93,130 @@ for (const [name, config] of Object.entries(elems)) {
 }
 
 /**
+ * @typedef AttrContext
+ * @property {import('../lib/types.js').XastElement} node
+ * @property {import('../lib/types.js').Stylesheet} stylesheet
+ * @property {import('../lib/types.js').ComputedStyles | null} computedParentStyle
+ * @property {Set<string> | undefined} allowedAttributes
+ * @property {Map<string, string> | undefined} attributesDefaults
+ * @property {boolean} unknownAttrs
+ * @property {boolean} defaultAttrs
+ * @property {boolean} uselessOverrides
+ */
+
+/**
+ * @param {import('../lib/types.js').XastElement} node
+ * @param {import('../lib/types.js').XastElement} parentNode
+ * @returns {boolean}
+ */
+const isUnknownOrDisallowedChild = (node, parentNode) => {
+  const allowedChildren = allowedChildrenPerElement.get(parentNode.name);
+  if (allowedChildren == null || allowedChildren.size === 0) {
+    // unknown elements
+    return allowedChildrenPerElement.get(node.name) == null;
+  }
+  // not allowed children
+  return allowedChildren.has(node.name) === false;
+};
+
+/**
+ * @param {string} name
+ * @returns {boolean}
+ */
+const isForeignNamespacedAttr = (name) => {
+  if (!name.includes(':')) {
+    return false;
+  }
+  const [prefix] = name.split(':');
+  return prefix !== 'xml' && prefix !== 'xlink';
+};
+
+/**
+ * @param {string} name
+ * @param {boolean} keepDataAttrs
+ * @param {boolean} keepAriaAttrs
+ * @param {boolean} keepRoleAttr
+ * @returns {boolean}
+ */
+const isAlwaysKeptAttr = (name, keepDataAttrs, keepAriaAttrs, keepRoleAttr) => {
+  if (keepDataAttrs && name.startsWith('data-')) {
+    return true;
+  }
+  if (keepAriaAttrs && name.startsWith('aria-')) {
+    return true;
+  }
+  if (keepRoleAttr && name === 'role') {
+    return true;
+  }
+  // skip xmlns attribute
+  if (name === 'xmlns') {
+    return true;
+  }
+  // skip namespaced attributes except xml:* and xlink:*
+  return isForeignNamespacedAttr(name);
+};
+
+/**
+ * @param {AttrContext} context
+ * @param {string} name
+ */
+const removeUnknownAttr = (context, name) => {
+  const { node, allowedAttributes, unknownAttrs } = context;
+  if (
+    unknownAttrs &&
+    allowedAttributes &&
+    allowedAttributes.has(name) === false
+  ) {
+    delete node.attributes[name];
+  }
+};
+
+/**
+ * @param {AttrContext} context
+ * @param {string} name
+ * @param {string} value
+ */
+const removeDefaultAttr = (context, name, value) => {
+  const { node, stylesheet, computedParentStyle, attributesDefaults } = context;
+  if (
+    !context.defaultAttrs ||
+    node.attributes.id != null ||
+    !attributesDefaults ||
+    attributesDefaults.get(name) !== value
+  ) {
+    return;
+  }
+  // keep defaults if parent has own or inherited style
+  if (
+    computedParentStyle?.[name] == null &&
+    !stylesheet.rules.some((rule) => includesAttrSelector(rule.selector, name))
+  ) {
+    delete node.attributes[name];
+  }
+};
+
+/**
+ * @param {AttrContext} context
+ * @param {string} name
+ * @param {string} value
+ */
+const removeUselessOverride = (context, name, value) => {
+  const { node, computedParentStyle } = context;
+  if (!context.uselessOverrides || node.attributes.id != null) {
+    return;
+  }
+  const style = computedParentStyle?.[name];
+  if (
+    presentationNonInheritableGroupAttrs.has(name) === false &&
+    style != null &&
+    style.type === 'static' &&
+    style.value === value
+  ) {
+    delete node.attributes[name];
+  }
+};
+
+/**
  * Remove unknown elements content and attributes,
  * remove attributes with default values.
  *
@@ -134,89 +258,41 @@ export const fn = (root, params) => {
         }
 
         // remove unknown element's content
-        if (unknownContent && parentNode.type === 'element') {
-          const allowedChildren = allowedChildrenPerElement.get(
-            parentNode.name,
-          );
-          if (allowedChildren == null || allowedChildren.size === 0) {
-            // remove unknown elements
-            if (allowedChildrenPerElement.get(node.name) == null) {
-              detachNodeFromParent(node, parentNode);
-              return;
-            }
-          } else {
-            // remove not allowed children
-            if (allowedChildren.has(node.name) === false) {
-              detachNodeFromParent(node, parentNode);
-              return;
-            }
-          }
+        if (
+          unknownContent &&
+          parentNode.type === 'element' &&
+          isUnknownOrDisallowedChild(node, parentNode)
+        ) {
+          detachNodeFromParent(node, parentNode);
+          return;
         }
 
-        const allowedAttributes = allowedAttributesPerElement.get(node.name);
-        const attributesDefaults = attributesDefaultsPerElement.get(node.name);
         const computedParentStyle =
           parentNode.type === 'element'
             ? computeStyle(stylesheet, parentNode)
             : null;
+        /** @type {AttrContext} */
+        const context = {
+          node,
+          stylesheet,
+          computedParentStyle,
+          allowedAttributes: allowedAttributesPerElement.get(node.name),
+          attributesDefaults: attributesDefaultsPerElement.get(node.name),
+          unknownAttrs,
+          defaultAttrs,
+          uselessOverrides,
+        };
 
         // remove element's unknown attrs and attrs with default values
         for (const [name, value] of Object.entries(node.attributes)) {
-          if (keepDataAttrs && name.startsWith('data-')) {
-            continue;
-          }
-          if (keepAriaAttrs && name.startsWith('aria-')) {
-            continue;
-          }
-          if (keepRoleAttr && name === 'role') {
-            continue;
-          }
-          // skip xmlns attribute
-          if (name === 'xmlns') {
-            continue;
-          }
-          // skip namespaced attributes except xml:* and xlink:*
-          if (name.includes(':')) {
-            const [prefix] = name.split(':');
-            if (prefix !== 'xml' && prefix !== 'xlink') {
-              continue;
-            }
-          }
-
           if (
-            unknownAttrs &&
-            allowedAttributes &&
-            allowedAttributes.has(name) === false
+            isAlwaysKeptAttr(name, keepDataAttrs, keepAriaAttrs, keepRoleAttr)
           ) {
-            delete node.attributes[name];
+            continue;
           }
-          if (
-            defaultAttrs &&
-            node.attributes.id == null &&
-            attributesDefaults &&
-            attributesDefaults.get(name) === value
-          ) {
-            // keep defaults if parent has own or inherited style
-            if (
-              computedParentStyle?.[name] == null &&
-              !stylesheet.rules.some((rule) =>
-                includesAttrSelector(rule.selector, name),
-              )
-            ) {
-              delete node.attributes[name];
-            }
-          }
-          if (uselessOverrides && node.attributes.id == null) {
-            const style = computedParentStyle?.[name];
-            if (
-              presentationNonInheritableGroupAttrs.has(name) === false &&
-              style != null &&
-              style.type === 'static' &&
-              style.value === value
-            ) {
-              delete node.attributes[name];
-            }
-          }
+          removeUnknownAttr(context, name);
+          removeDefaultAttr(context, name, value);
+          removeUselessOverride(context, name, value);
         }
       },
     },
