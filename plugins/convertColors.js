@@ -54,6 +54,122 @@ const convertRgbToHex = ([r, g, b]) => {
 };
 
 /**
+ * @param {string} val
+ * @param {boolean | string | RegExp} currentColor
+ * @returns {boolean}
+ */
+const matchesCurrentColor = (val, currentColor) => {
+  if (typeof currentColor === 'string') {
+    return val === currentColor;
+  }
+  if (currentColor instanceof RegExp) {
+    return currentColor.exec(val) != null;
+  }
+  return val !== 'none';
+};
+
+/**
+ * @param {string} val
+ * @param {boolean | string | RegExp} currentColor
+ * @returns {string}
+ */
+const convertToCurrentColor = (val, currentColor) => {
+  return matchesCurrentColor(val, currentColor) ? 'currentColor' : val;
+};
+
+/**
+ * @param {string} val
+ * @returns {string}
+ */
+const convertNameToHex = (val) => {
+  const colorName = val.toLowerCase();
+  if (colorsNames[colorName] != null) {
+    return colorsNames[colorName];
+  }
+  return val;
+};
+
+/**
+ * @param {string} m
+ * @returns {number}
+ */
+const parseRgbComponent = (m) => {
+  let n;
+  if (m.indexOf('%') > -1) {
+    n = Math.round(parseFloat(m) * 2.55);
+  } else {
+    n = Number(m);
+  }
+  return Math.max(0, Math.min(n, 255));
+};
+
+/**
+ * @param {string} val
+ * @returns {string}
+ */
+const convertRgbStringToHex = (val) => {
+  const match = val.match(regRGB);
+  if (match == null) {
+    return val;
+  }
+  return convertRgbToHex(match.slice(1, 4).map(parseRgbComponent));
+};
+
+/**
+ * @param {string} val
+ * @returns {boolean}
+ */
+const isCaseConvertible = (val) => {
+  return (
+    !includesUrlReference(val) &&
+    !includesCssVarReference(val) &&
+    val !== 'currentColor'
+  );
+};
+
+/**
+ * @param {string} val
+ * @param {false | 'lower' | 'upper'} convertCase
+ * @returns {string}
+ */
+const convertValueCase = (val, convertCase) => {
+  if (!isCaseConvertible(val)) {
+    return val;
+  }
+  if (convertCase === 'lower') {
+    return val.toLowerCase();
+  }
+  if (convertCase === 'upper') {
+    return val.toUpperCase();
+  }
+  return val;
+};
+
+/**
+ * @param {string} val
+ * @returns {string}
+ */
+const convertLongHexToShort = (val) => {
+  const match = regHEX.exec(val);
+  if (match == null) {
+    return val;
+  }
+  return '#' + match[0][1] + match[0][3] + match[0][5];
+};
+
+/**
+ * @param {string} val
+ * @returns {string}
+ */
+const convertHexToShortName = (val) => {
+  const colorName = val.toLowerCase();
+  if (colorsShortNames[colorName] != null) {
+    return colorsShortNames[colorName];
+  }
+  return val;
+};
+
+/**
  * Convert different colors formats in element attributes to hex.
  *
  * @see https://www.w3.org/TR/SVG11/types.html#DataTypeColor
@@ -102,71 +218,31 @@ export const fn = (_root, params) => {
 
             // convert colors to currentColor
             if (currentColor && maskCounter === 0) {
-              let matched;
-              if (typeof currentColor === 'string') {
-                matched = val === currentColor;
-              } else if (currentColor instanceof RegExp) {
-                matched = currentColor.exec(val) != null;
-              } else {
-                matched = val !== 'none';
-              }
-              if (matched) {
-                val = 'currentColor';
-              }
+              val = convertToCurrentColor(val, currentColor);
             }
 
             // convert color name keyword to long hex
             if (names2hex) {
-              const colorName = val.toLowerCase();
-              if (colorsNames[colorName] != null) {
-                val = colorsNames[colorName];
-              }
+              val = convertNameToHex(val);
             }
 
             // convert rgb() to long hex
             if (rgb2hex) {
-              const match = val.match(regRGB);
-              if (match != null) {
-                const numbers = match.slice(1, 4).map((m) => {
-                  let n;
-                  if (m.indexOf('%') > -1) {
-                    n = Math.round(parseFloat(m) * 2.55);
-                  } else {
-                    n = Number(m);
-                  }
-                  return Math.max(0, Math.min(n, 255));
-                });
-                val = convertRgbToHex(numbers);
-              }
+              val = convertRgbStringToHex(val);
             }
 
-            if (
-              convertCase &&
-              !includesUrlReference(val) &&
-              !includesCssVarReference(val) &&
-              val !== 'currentColor'
-            ) {
-              if (convertCase === 'lower') {
-                val = val.toLowerCase();
-              } else if (convertCase === 'upper') {
-                val = val.toUpperCase();
-              }
+            if (convertCase) {
+              val = convertValueCase(val, convertCase);
             }
 
             // convert long hex to short hex
             if (shorthex) {
-              const match = regHEX.exec(val);
-              if (match != null) {
-                val = '#' + match[0][1] + match[0][3] + match[0][5];
-              }
+              val = convertLongHexToShort(val);
             }
 
             // convert hex to short name
             if (shortname) {
-              const colorName = val.toLowerCase();
-              if (colorsShortNames[colorName] != null) {
-                val = colorsShortNames[colorName];
-              }
+              val = convertHexToShortName(val);
             }
 
             node.attributes[name] = val;
