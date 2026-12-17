@@ -28,6 +28,169 @@ function elementHasUrl(computedStyle, attName) {
 }
 
 /**
+ * @param {import('../lib/types.js').XastChild} node
+ * @returns {boolean}
+ */
+function isPlainPath(node) {
+  return (
+    node.type === 'element' &&
+    node.name === 'path' &&
+    node.children.length === 0 &&
+    node.attributes.d != null
+  );
+}
+
+/**
+ * @param {import('../lib/types.js').ComputedStyles} computedStyle
+ * @returns {boolean}
+ */
+function hasBlockingStyle(computedStyle) {
+  return Boolean(
+    computedStyle['marker-start'] ||
+    computedStyle['marker-mid'] ||
+    computedStyle['marker-end'] ||
+    computedStyle['clip-path'] ||
+    computedStyle['mask'] ||
+    computedStyle['mask-image'] ||
+    ['fill', 'filter', 'stroke'].some((attName) =>
+      elementHasUrl(computedStyle, attName),
+    ),
+  );
+}
+
+/**
+ * @param {import('../lib/types.js').XastElement} prevChild
+ * @param {import('../lib/types.js').XastElement} child
+ * @returns {boolean}
+ */
+function haveSameAttributes(prevChild, child) {
+  const childAttrs = Object.keys(child.attributes);
+  if (childAttrs.length !== Object.keys(prevChild.attributes).length) {
+    return false;
+  }
+
+  return !childAttrs.some((attr) => {
+    return (
+      attr !== 'd' && prevChild.attributes[attr] !== child.attributes[attr]
+    );
+  });
+}
+
+/**
+ * @param {ReadonlyArray<import("../lib/types.js").PathDataItem>} prevPathData
+ * @param {ReadonlyArray<import("../lib/types.js").PathDataItem>} currentPathData
+ * @returns {boolean}
+ */
+function endsWithMoveBeforeAbsoluteMove(prevPathData, currentPathData) {
+  const last = prevPathData[prevPathData.length - 1];
+  return (
+    (last?.command === 'M' || last?.command === 'm') &&
+    currentPathData[0]?.command === 'M'
+  );
+}
+
+/**
+ * @typedef MergeState
+ * @property {import('../lib/types.js').XastChild} prevChild
+ * @property {import("../lib/types.js").PathDataItem[] | null} prevPathData
+ */
+
+/**
+ * Writes the accumulated path data back to the previous path element.
+ *
+ * @param {MergeState} state
+ * @param {{ floatPrecision: number, noSpaceAfterFlags: boolean }} options
+ */
+function flushPreviousPath(state, options) {
+  const { prevChild, prevPathData } = state;
+  if (prevPathData && prevChild.type === 'element') {
+    js2path(prevChild, prevPathData, {
+      floatPrecision: options.floatPrecision,
+      noSpaceAfterFlags: options.noSpaceAfterFlags,
+    });
+    state.prevPathData = null;
+  }
+}
+
+/**
+ * @param {import("../lib/types.js").PathDataItem[]} prevPathData
+ * @param {ReadonlyArray<import("../lib/types.js").PathDataItem>} currentPathData
+ */
+function appendPathData(prevPathData, currentPathData) {
+  // a moveto followed by an absolute moveto draws nothing
+  if (endsWithMoveBeforeAbsoluteMove(prevPathData, currentPathData)) {
+    prevPathData.pop();
+  }
+  prevPathData.push(...currentPathData);
+}
+
+/**
+ * @param {import('../lib/types.js').XastElement} prevChild
+ * @param {import('../lib/types.js').XastChild} child
+ * @param {ReturnType<typeof collectStylesheet>} stylesheet
+ * @returns {boolean}
+ */
+function canMergeInto(prevChild, child, stylesheet) {
+  return (
+    child.type === 'element' &&
+    isPlainPath(child) &&
+    !hasBlockingStyle(computeStyle(stylesheet, child)) &&
+    haveSameAttributes(prevChild, child)
+  );
+}
+
+/**
+ * @param {import('../lib/types.js').XastParent} node
+ * @param {ReturnType<typeof collectStylesheet>} stylesheet
+ * @param {{ force: boolean, floatPrecision: number, noSpaceAfterFlags: boolean }} options
+ */
+function mergeChildPaths(node, stylesheet, options) {
+  /** @type {Set<import('../lib/types.js').XastChild>} */
+  const elementsToRemove = new Set();
+  /** @type {MergeState} */
+  const state = { prevChild: node.children[0], prevPathData: null };
+
+  for (let i = 1; i < node.children.length; i++) {
+    const child = node.children[i];
+    const prevChild = state.prevChild;
+
+    if (
+      prevChild.type !== 'element' ||
+      !isPlainPath(prevChild) ||
+      !canMergeInto(prevChild, child, stylesheet)
+    ) {
+      flushPreviousPath(state, options);
+      state.prevChild = child;
+      continue;
+    }
+
+    const hasPrevPath = state.prevPathData != null;
+    const currentPathData = path2js(
+      /** @type {import('../lib/types.js').XastElement} */ (child),
+    );
+    const prevPathData = state.prevPathData ?? path2js(prevChild);
+    state.prevPathData = prevPathData;
+
+    if (options.force || !intersects(prevPathData, currentPathData)) {
+      appendPathData(prevPathData, currentPathData);
+      elementsToRemove.add(child);
+      continue;
+    }
+
+    if (hasPrevPath) {
+      flushPreviousPath(state, options);
+    }
+
+    state.prevChild = child;
+    state.prevPathData = null;
+  }
+
+  flushPreviousPath(state, options);
+
+  node.children = node.children.filter((child) => !elementsToRemove.has(child));
+}
+
+/**
  * Merge multiple Paths into one.
  *
  * @author Kir Belevich, Lev Solntsev
@@ -50,128 +213,11 @@ export const fn = (root, params) => {
           return;
         }
 
-        /** @type {Set<import('../lib/types.js').XastChild>} */
-        const elementsToRemove = new Set();
-        let prevChild = node.children[0];
-        let prevPathData = null;
-
-        /**
-         * @param {import('../lib/types.js').XastElement} child
-         * @param {ReadonlyArray<import("../lib/types.js").PathDataItem>} pathData
-         */
-        const updatePreviousPath = (child, pathData) => {
-          js2path(child, pathData, {
-            floatPrecision,
-            noSpaceAfterFlags,
-          });
-          prevPathData = null;
-        };
-
-        for (let i = 1; i < node.children.length; i++) {
-          const child = node.children[i];
-
-          if (
-            prevChild.type !== 'element' ||
-            prevChild.name !== 'path' ||
-            prevChild.children.length !== 0 ||
-            prevChild.attributes.d == null
-          ) {
-            if (prevPathData && prevChild.type === 'element') {
-              updatePreviousPath(prevChild, prevPathData);
-            }
-            prevChild = child;
-            continue;
-          }
-
-          if (
-            child.type !== 'element' ||
-            child.name !== 'path' ||
-            child.children.length !== 0 ||
-            child.attributes.d == null
-          ) {
-            if (prevPathData) {
-              updatePreviousPath(prevChild, prevPathData);
-            }
-            prevChild = child;
-            continue;
-          }
-
-          const computedStyle = computeStyle(stylesheet, child);
-          if (
-            computedStyle['marker-start'] ||
-            computedStyle['marker-mid'] ||
-            computedStyle['marker-end'] ||
-            computedStyle['clip-path'] ||
-            computedStyle['mask'] ||
-            computedStyle['mask-image'] ||
-            ['fill', 'filter', 'stroke'].some((attName) =>
-              elementHasUrl(computedStyle, attName),
-            )
-          ) {
-            if (prevPathData) {
-              updatePreviousPath(prevChild, prevPathData);
-            }
-            prevChild = child;
-            continue;
-          }
-          const childAttrs = Object.keys(child.attributes);
-          if (childAttrs.length !== Object.keys(prevChild.attributes).length) {
-            if (prevPathData) {
-              updatePreviousPath(prevChild, prevPathData);
-            }
-            prevChild = child;
-            continue;
-          }
-
-          const areAttrsEqual = childAttrs.some((attr) => {
-            return (
-              attr !== 'd' &&
-              prevChild.type === 'element' &&
-              prevChild.attributes[attr] !== child.attributes[attr]
-            );
-          });
-
-          if (areAttrsEqual) {
-            if (prevPathData) {
-              updatePreviousPath(prevChild, prevPathData);
-            }
-            prevChild = child;
-            continue;
-          }
-
-          const hasPrevPath = prevPathData != null;
-          const currentPathData = path2js(child);
-          prevPathData = prevPathData ?? path2js(prevChild);
-
-          if (force || !intersects(prevPathData, currentPathData)) {
-            // a moveto followed by an absolute moveto draws nothing
-            const last = prevPathData[prevPathData.length - 1];
-            if (
-              (last?.command === 'M' || last?.command === 'm') &&
-              currentPathData[0]?.command === 'M'
-            ) {
-              prevPathData.pop();
-            }
-            prevPathData.push(...currentPathData);
-            elementsToRemove.add(child);
-            continue;
-          }
-
-          if (hasPrevPath) {
-            updatePreviousPath(prevChild, prevPathData);
-          }
-
-          prevChild = child;
-          prevPathData = null;
-        }
-
-        if (prevPathData && prevChild.type === 'element') {
-          updatePreviousPath(prevChild, prevPathData);
-        }
-
-        node.children = node.children.filter(
-          (child) => !elementsToRemove.has(child),
-        );
+        mergeChildPaths(node, stylesheet, {
+          force,
+          floatPrecision,
+          noSpaceAfterFlags,
+        });
       },
     },
   };
