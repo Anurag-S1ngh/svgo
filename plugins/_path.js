@@ -21,7 +21,7 @@ import { parsePathData, stringifyPathData } from '../lib/path.js';
  */
 
 /** @type {[number, number]} */
-let prevCtrlPoint;
+let prevCtrlPoint = [0, 0];
 
 /**
  * Convert path string to JS representation.
@@ -661,18 +661,12 @@ function addArcPoints(points, subPath, basePoint, data) {
     return;
   }
   let base = basePoint;
-  /**
-   * @param {number} n
-   * @param {number} i
-   * @returns {number}
-   */
-  const toAbsolute = (n, i) => n + base[i % 2];
 
   // Convert the arc to Bézier curves and use the same approximation
   // @ts-expect-error no idea what's going on here
   const curves = a2c.apply(0, base.concat(data));
-  let cData;
-  while ((cData = curves.splice(0, 6).map(toAbsolute)).length) {
+  let cData = toAbsoluteCoords(curves.splice(0, 6), base);
+  while (cData.length) {
     addPoint(points, subPath, midPoint(base[0], base[1], cData[0], cData[1]));
     addPoint(points, subPath, midPoint(cData[0], cData[1], cData[2], cData[3]));
     addPoint(points, subPath, midPoint(cData[2], cData[3], cData[4], cData[5]));
@@ -680,7 +674,17 @@ function addArcPoints(points, subPath, basePoint, data) {
       base = cData.slice(-2);
       addPoint(points, subPath, base);
     }
+    cData = toAbsoluteCoords(curves.splice(0, 6), base);
   }
+}
+
+/**
+ * @param {number[]} coords
+ * @param {ReadonlyArray<number>} base
+ * @returns {number[]}
+ */
+function toAbsoluteCoords(coords, base) {
+  return coords.map((n, i) => n + base[i % 2]);
 }
 
 /**
